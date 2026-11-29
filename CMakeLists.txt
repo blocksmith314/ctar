@@ -83,6 +83,7 @@ endif ()
 # ========= Core Library =========
 set(CORE_SOURCES
         src/core/archive_reader.cpp
+        src/core/archive_writer.cpp
         src/core/block_store.cpp
         src/core/file_format.cpp
         src/core/file_handle.cpp
@@ -189,6 +190,7 @@ if (BUILD_TEST)
 
     set(TEST_SOURCES
             test/cases/test_archive_reader.cpp
+            test/cases/test_archive_writer.cpp
             test/cases/test_block_store.cpp
             test/cases/test_cli.cpp
             test/cases/test_compress.cpp

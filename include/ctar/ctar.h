@@ -9,5 +9,6 @@
 #include <ctar/error.h>
 #include <ctar/reader.h>
 #include <ctar/version.h>
+#include <ctar/writer.h>
 
 #endif // CTAR_CTAR_PUBLIC_H

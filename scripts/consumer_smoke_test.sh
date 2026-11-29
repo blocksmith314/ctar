@@ -38,15 +38,26 @@ cmake --build "$consumer_build" >/dev/null
 echo "== running the consumer =="
 "$consumer_build/ctar_consumer"
 
-echo "== reading a real archive through the public API =="
+echo "== writing and reading an archive through the public API =="
+tree_dir="$tmp_root/consumer-tree"
+mkdir -p "$tree_dir"
+printf 'hello\n' >"$tree_dir/hello.txt"
+"$consumer_build/ctar_consumer" "$tree_dir" "$tmp_root/consumer.ctar"
+
 if [[ -x "$build_dir/ctar" ]]; then
-    tree_dir="$tmp_root/consumer-tree"
-    mkdir -p "$tree_dir"
-    printf 'hello\n' >"$tree_dir/hello.txt"
-    "$build_dir/ctar" pack "$tree_dir" "$tmp_root/consumer.ctar" >/dev/null
-    "$consumer_build/ctar_consumer" "$tmp_root/consumer.ctar"
+    # The API must be able to read what the CLI wrote.
+    "$build_dir/ctar" pack "$tree_dir" "$tmp_root/cli.ctar" >/dev/null
+    "$consumer_build/ctar_consumer" "$tmp_root/cli.ctar"
+
+    # The CLI must be able to unpack what the API wrote.
+    "$build_dir/ctar" unpack "$tmp_root/consumer.ctar" "$tmp_root/consumer-out" >/dev/null
+    restored=$(find "$tmp_root/consumer-out" -name hello.txt -type f -print -quit)
+    if [[ -z "$restored" ]] || ! cmp -s "$tree_dir/hello.txt" "$restored"; then
+        echo "error: the CLI could not unpack the API-written archive" >&2
+        exit 1
+    fi
 else
-    echo "ctar CLI not built; skipping the archive read check"
+    echo "ctar CLI not built; skipping the CLI interop checks"
 fi
 
 echo "== checking that no test framework was installed =="

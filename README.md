@@ -387,6 +387,30 @@ are stored raw and are returned without decompression. Compressed files are deco
 against the archive's XXH64 before being returned. `ReaderOptions` bounds the metadata size and the
 per-file size (`0` disables the limit). Nothing is extracted to disk.
 
+### Creating an archive from C++
+
+```cpp
+#include <ctar/ctar.h>
+
+ctar::WriterOptions options;
+options.compression = ctar::Compression::kLz4; // kNone / kLz4 / kLz4Hc
+options.level       = 0;                       // 0 = algorithm default
+options.threads     = 0;                       // 0 = hardware concurrency
+
+auto stats = ctar::Pack("some/dir", "out.ctar", options);
+if (!stats)
+{
+    // stats.error().code, stats.error().message
+}
+// stats->file_count, stats->directory_count, stats->block_count,
+// stats->original_bytes, stats->stored_bytes
+```
+
+`Pack` is atomic: on failure the destination is untouched and no temporary file remains. `force`
+replaces an existing archive; `filter_junk` skips `.DS_Store` and friends. `threads = 0` uses the hardware
+concurrency, while an explicit value is clamped to 16 (CLI parity). The archive path must be outside the
+source directory, otherwise a later pack would archive the previous archive.
+
 **Not supported**: Windows, Intel Macs, arm64 Linux, systems with glibc older than 2.28 (such as CentOS 7), and
 musl-based distributions such as Alpine.
 
