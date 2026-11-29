@@ -287,6 +287,11 @@ namespace ctar
         /// @brief Set the per-archive uncompressed metadata budget (0 = unlimited).
         void SetMaxMetadataSize(const uint64_t bytes) { max_metadata_size_ = bytes; }
 
+        /// @brief Reject an existing destination archive unless @p force is set.
+        /// Uses symlink_status, so a broken symlink also counts as existing and
+        /// stat failures are reported instead of being ignored.
+        [[nodiscard]] static Status CheckPackDestination(const std::string& output_file, bool force);
+
         [[nodiscard]] Status CreateUnpackDir();
 
 
@@ -311,8 +316,9 @@ namespace ctar
         /// @brief Scan directory entries under root path
         /// @param root_path Root directory path to scan
         /// @param recursive If true, recursively traverse subdirectories
+        /// @param filter_junk If true, skip junk files such as .DS_Store
         /// @return Status Ok on success, error status if scan failed
-        [[nodiscard]] Status Scan(const std::string& root_path, bool recursive = true);
+        [[nodiscard]] Status Scan(const std::string& root_path, bool recursive = true, bool filter_junk = true);
 
         [[nodiscard]] FileStats GetFileStats() const { return pack_file_handle_.GetFileStats(); }
 

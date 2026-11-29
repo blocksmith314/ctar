@@ -135,9 +135,9 @@ namespace ctar
         return dir.value() / name;
     }
 
-    Status BlockStore::Scan(const std::string& root_path, bool recursive)
+    Status BlockStore::Scan(const std::string& root_path, bool recursive, bool filter_junk)
     {
-        return pack_file_handle_.ScanDirectory(root_path, recursive);
+        return pack_file_handle_.ScanDirectory(root_path, recursive, filter_junk);
     }
 
     Status BlockStore::RenderDirectoryTree(const std::string& target_dir, bool has_header) const
@@ -752,23 +752,32 @@ namespace ctar
         }
     } // namespace
 
+    Status BlockStore::CheckPackDestination(const std::string& output_file, const bool force)
+    {
+        if (force)
+        {
+            return {};
+        }
+        std::error_code exists_ec;
+        const auto existing = fs::symlink_status(output_file, exists_ec);
+        if (exists_ec && exists_ec != std::errc::no_such_file_or_directory)
+        {
+            return error_io("cannot inspect output archive '{}': {}", output_file, exists_ec.message());
+        }
+        // symlink_status also sees broken symlinks, which fs::exists reports as
+        // missing; replacing one without --force would be surprising.
+        if (!exists_ec && existing.type() != fs::file_type::not_found)
+        {
+            return error_io("output archive '{}' already exists; pass --force to overwrite it", output_file);
+        }
+        return {};
+    }
+
     Status BlockStore::PackPipeline(const std::string& output_pack_file, bool force)
     {
-        if (!force)
+        if (auto destination = CheckPackDestination(output_pack_file, force); !destination)
         {
-            std::error_code exists_ec;
-            const auto existing = fs::symlink_status(output_pack_file, exists_ec);
-            if (exists_ec && exists_ec != std::errc::no_such_file_or_directory)
-            {
-                return error_io("cannot inspect output archive '{}': {}", output_pack_file, exists_ec.message());
-            }
-            // symlink_status also sees broken symlinks, which fs::exists reports as
-            // missing; replacing one without --force would be surprising.
-            if (!exists_ec && existing.type() != fs::file_type::not_found)
-            {
-                return error_io("output archive '{}' already exists; pass --force to overwrite it",
-                                output_pack_file);
-            }
+            return destination;
         }
 
         block_region_size_ = 0;

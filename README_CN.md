@@ -369,6 +369,28 @@ file->ReadAt(0, buf);
 返回时无需解压。压缩文件会解压并按归档中的 XXH64 校验后再返回。`ReaderOptions` 可限制 metadata
 大小和单文件大小（`0` 表示不限制）。整个过程不会解压到磁盘。
 
+### 在 C++ 中创建归档
+
+```cpp
+#include <ctar/ctar.h>
+
+ctar::WriterOptions options;
+options.compression = ctar::Compression::kLz4; // kNone / kLz4 / kLz4Hc
+options.level       = 0;                       // 0 表示算法默认值
+options.threads     = 0;                       // 0 表示硬件并发数
+
+auto stats = ctar::Pack("some/dir", "out.ctar", options);
+if (!stats)
+{
+    // stats.error().code, stats.error().message
+}
+// stats->file_count、directory_count、block_count、original_bytes、stored_bytes
+```
+
+`Pack` 是原子写入：失败时目标路径不变，也不会留下临时文件。`force` 覆盖已有归档；
+`filter_junk` 会跳过 `.DS_Store` 等垃圾文件。`threads = 0` 使用硬件并发数，显式值会截断到
+16（与 CLI 一致）。归档路径必须位于源目录之外，否则后续打包会把上一次的归档也打进去。
+
 **暂不支持**：Windows、Intel Mac、arm64 Linux、glibc 低于 2.28 的系统（如 CentOS 7），以及使用 musl 的系统（如 Alpine）。
 
 ### Sanitizer 构建

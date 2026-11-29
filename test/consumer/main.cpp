@@ -66,9 +66,22 @@ int main(int argc, char** argv)
     }
     std::cout << "ctar " << version << " (format " << ctar::kFileFormatVersion.to_string() << ")\n";
 
-    if (argc > 1)
+    if (argc == 2)
     {
         return ReadArchive(argv[1]);
+    }
+    if (argc >= 3)
+    {
+        ctar::WriterOptions options;
+        options.force = true;
+        auto stats = ctar::Pack(argv[1], argv[2], options);
+        if (!stats)
+        {
+            std::cerr << "pack failed: " << stats.error().message << '\n';
+            return 1;
+        }
+        std::cout << "packed " << stats->file_count << " files into " << stats->stored_bytes << " bytes\n";
+        return ReadArchive(argv[2]);
     }
     return 0;
 }
