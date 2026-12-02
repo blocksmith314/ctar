@@ -411,6 +411,33 @@ replaces an existing archive; `filter_junk` skips `.DS_Store` and friends. `thre
 concurrency, while an explicit value is clamped to 16 (CLI parity). The archive path must be outside the
 source directory, otherwise a later pack would archive the previous archive.
 
+### Python bindings
+
+```shell
+python -m pip install .
+```
+
+```python
+import ctar
+
+stats = ctar.pack("some/dir", "out.ctar", compression="lz4", level=0, threads=0)
+with ctar.open("out.ctar") as archive:
+    print(archive.namelist("/"))            # direct children
+    print(archive.namelist("/", recursive=True))
+    info = archive.getinfo("/sub/a.txt")    # path, size, mtime_ms, permissions, owner, group, is_dir
+    data = archive.read("/sub/a.jpg")       # bytes
+    view = archive.readbuffer("/a.parquet") # memoryview, no copy
+    with archive.open("/a.parquet") as handle:  # file-like: read/readinto/seek/tell
+        ...
+```
+
+`ctar.open` and `ctar.pack` accept `str` or `os.PathLike`. Buffer-returning calls release the GIL around
+I/O and decompression; `readbuffer()` returns a `memoryview` backed by the in-memory archive buffer, so
+pyarrow/PIL can consume it without copying. Errors raise `ctar.Error` subclasses (`NotFoundError`,
+`InvalidArgumentError`, `CorruptArchiveError`, `ArchiveIOError`, `TooLargeError`, `UnsupportedError`).
+The wheel contains only the Python extension; install the C++ SDK separately with `cmake --install`.
+Wheels via cibuildwheel are a follow-up; Linux and macOS are supported.
+
 **Not supported**: Windows, Intel Macs, arm64 Linux, systems with glibc older than 2.28 (such as CentOS 7), and
 musl-based distributions such as Alpine.
 

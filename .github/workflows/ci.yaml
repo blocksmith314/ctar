@@ -179,3 +179,42 @@ jobs:
 
       - name: Check shell syntax
         run: bash -n scripts/perf_gate.sh scripts/consumer_smoke_test.sh
+
+  python:
+    name: Python bindings / 3.12
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
+
+      - name: Build and install the wheel
+        run: python -m pip install .
+
+      - name: Test the bindings
+        run: python python/test_bindings.py
+
+  python-macos:
+    name: Python bindings / 3.12 (macOS)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and install the wheel
+        run: python -m pip install .
+
+      - name: Test the bindings
+        run: python python/test_bindings.py

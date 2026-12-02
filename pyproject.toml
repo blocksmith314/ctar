@@ -1,0 +1,27 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "ctar"
+version = "1.1.1"
+description = "Python bindings for the ctar archive format"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "Apache-2.0"}
+authors = [{name = "ctar contributors"}]
+classifiers = [
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+]
+
+[tool.scikit-build]
+cmake.args = ["-DBUILD_PYTHON=ON", "-DBUILD_TEST=OFF", "-DBUILD_CLI=OFF"]
+cmake.build-type = "Release"
+# Only the CMake `python` install component goes into the wheel; the C++ SDK
+# (static library, headers, cmake/pkg-config files) is not bundled.
+install.components = ["python"]
+# The extension is installed by CMake directly at the wheel root.
+wheel.packages = []

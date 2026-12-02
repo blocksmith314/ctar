@@ -391,6 +391,32 @@ if (!stats)
 `filter_junk` 会跳过 `.DS_Store` 等垃圾文件。`threads = 0` 使用硬件并发数，显式值会截断到
 16（与 CLI 一致）。归档路径必须位于源目录之外，否则后续打包会把上一次的归档也打进去。
 
+### Python 绑定
+
+```shell
+python -m pip install .
+```
+
+```python
+import ctar
+
+stats = ctar.pack("some/dir", "out.ctar", compression="lz4", level=0, threads=0)
+with ctar.open("out.ctar") as archive:
+    print(archive.namelist("/"))            # 直接子项
+    print(archive.namelist("/", recursive=True))
+    info = archive.getinfo("/sub/a.txt")    # path、size、mtime_ms、permissions、owner、group、is_dir
+    data = archive.read("/sub/a.jpg")       # bytes
+    view = archive.readbuffer("/a.parquet") # memoryview，零拷贝
+    with archive.open("/a.parquet") as handle:  # 文件对象：read/readinto/seek/tell
+        ...
+```
+
+`ctar.open` 和 `ctar.pack` 接受 `str` 或 `os.PathLike`。返回 buffer 的调用会在 I/O 和解压期间释放
+GIL；`readbuffer()` 返回由内存归档缓冲区支撑的 `memoryview`，pyarrow/PIL 可直接使用而无需拷贝。
+错误以 `ctar.Error` 子类抛出（`NotFoundError`、`InvalidArgumentError`、`CorruptArchiveError`、
+`ArchiveIOError`、`TooLargeError`、`UnsupportedError`）。wheel 只包含 Python 扩展；C++ SDK 需通过
+`cmake --install` 单独安装。cibuildwheel 轮子留作后续；支持 Linux 和 macOS。
+
 **暂不支持**：Windows、Intel Mac、arm64 Linux、glibc 低于 2.28 的系统（如 CentOS 7），以及使用 musl 的系统（如 Alpine）。
 
 ### Sanitizer 构建
