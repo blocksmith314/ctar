@@ -21,6 +21,7 @@ option(BUILD_CLI "Build command‑line executable" ON)
 option(BUILD_TEST "Build unit tests" ON)
 option(BUILD_BENCHMARKS "Enable benchmarks" OFF)
 option(BUILD_ASAN "Enable AddressSanitizer + UBSan for the whole build" OFF)
+option(BUILD_PYTHON "Build the Python extension module" OFF)
 
 find_package(PkgConfig QUIET)
 # std::thread is used by the thread pool. On glibc < 2.34 the pthread symbols
@@ -133,6 +134,43 @@ if (BUILD_CLI)
     target_compile_options(${PROJECT_NAME} PRIVATE ${PROJECT_WARNING_FLAGS})
     target_link_libraries(${PROJECT_NAME} PRIVATE ${PROJECT_NAME}_cli_lib)
 endif ()
+
+# ========= Python bindings =========
+if (BUILD_PYTHON)
+    # pyproject.toml carries the wheel version for scikit-build-core; keep it in
+    # lockstep with the C++ source of truth so a wheel can never claim a
+    # different version than the module itself.
+    file(READ "${PROJECT_SOURCE_DIR}/pyproject.toml" _pyproject)
+    string(REGEX MATCH "version[ \t]*=[ \t]*\"([0-9]+\\.[0-9]+\\.[0-9]+)\"" _pyproject_version "${_pyproject}")
+    if (NOT _pyproject_version)
+        message(FATAL_ERROR "BUILD_PYTHON: cannot read the package version from pyproject.toml")
+    endif()
+    if (NOT CMAKE_MATCH_1 STREQUAL CTAR_VERSION)
+        message(FATAL_ERROR "BUILD_PYTHON: pyproject.toml version ${CMAKE_MATCH_1} must match ${CTAR_VERSION}")
+    endif()
+
+    find_package(Python 3.8 COMPONENTS Interpreter Development.Module REQUIRED)
+    # scikit-build-core passes pybind11_DIR when pybind11 is in the build
+    # requirements; a plain CMake build falls back to fetching it.
+    find_package(pybind11 2.12 CONFIG QUIET)
+    if (NOT pybind11_FOUND)
+        message(STATUS "==== Fetch pybind11 into third_party/pybind11 ====")
+        FetchContent_Declare(
+                pybind11
+                GIT_REPOSITORY https://github.com/pybind/pybind11.git
+                GIT_TAG v2.13.6
+                SOURCE_DIR "${PROJECT_SOURCE_DIR}/third_party/pybind11"
+        )
+        FetchContent_MakeAvailable(pybind11)
+    endif()
+
+    pybind11_add_module(${PROJECT_NAME}_python MODULE python/bindings.cpp)
+    target_link_libraries(${PROJECT_NAME}_python PRIVATE ${PROJECT_NAME}_lib)
+    # The imported Python module is called `ctar`; the CMake target gets a
+    # suffix because the CLI executable already uses that target name.
+    set_target_properties(${PROJECT_NAME}_python PROPERTIES OUTPUT_NAME ${PROJECT_NAME})
+    install(TARGETS ${PROJECT_NAME}_python LIBRARY DESTINATION . COMPONENT python)
+endif()
 
 # ========= Standalone file_generator =========
 if (BUILD_TEST)
@@ -286,11 +324,13 @@ install(TARGETS ${PROJECT_NAME}_lib
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        COMPONENT ctar_sdk
 )
 
 if (BUILD_CLI)
     install(TARGETS ${PROJECT_NAME}
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            COMPONENT ctar_sdk
     )
 endif()
 
@@ -299,12 +339,14 @@ endif()
 install(DIRECTORY
         ${PROJECT_SOURCE_DIR}/include/ctar
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        COMPONENT ctar_sdk
 )
 
 install(EXPORT ${PROJECT_NAME}Targets
         FILE ${PROJECT_NAME}Targets.cmake
         NAMESPACE ${PROJECT_NAME}::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}
+        COMPONENT ctar_sdk
 )
 
 include(CMakePackageConfigHelpers)
@@ -325,12 +367,14 @@ install(FILES
         ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}
+        COMPONENT ctar_sdk
 )
 
 install(FILES
         ${PROJECT_SOURCE_DIR}/LICENSE
         ${PROJECT_SOURCE_DIR}/NOTICE
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${PROJECT_NAME}
+        COMPONENT ctar_sdk
 )
 
 # ========= pkg-config .pc file =========
@@ -353,4 +397,5 @@ configure_file(
 install(FILES
         ${CMAKE_BINARY_DIR}/${PROJECT_NAME}.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
+        COMPONENT ctar_sdk
 )
