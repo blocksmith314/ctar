@@ -219,9 +219,8 @@ jobs:
             echo "::error::cannot read LC_BUILD_VERSION; the binary may be unusable"
             exit 1
           fi
-          HIGHEST=$(printf '%s\n' 13.3 "$MINOS" | sort -V | tail -1)
-          if [ "$HIGHEST" != "13.3" ]; then
-            echo "::error::binary requires macOS $MINOS, above the expected 13.3; CMAKE_OSX_DEPLOYMENT_TARGET did not take effect"
+          if [ "$MINOS" != "13.3" ]; then
+            echo "::error::binary requires macOS $MINOS, expected 13.3; CMAKE_OSX_DEPLOYMENT_TARGET did not take effect"
             exit 1
           fi
           if otool -L stage/bin/ctar | grep -q '/opt/homebrew'; then
