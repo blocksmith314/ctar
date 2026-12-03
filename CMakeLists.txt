@@ -23,6 +23,15 @@ option(BUILD_BENCHMARKS "Enable benchmarks" OFF)
 option(BUILD_ASAN "Enable AddressSanitizer + UBSan for the whole build" OFF)
 option(BUILD_PYTHON "Build the Python extension module" OFF)
 
+# Python builds promise macOS 13.3+, matching the C++ release artifacts. Default
+# the deployment target so building on a newer macOS SDK does not produce a
+# module that only loads on the newest OS. Callers can still override it.
+if (BUILD_PYTHON AND APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    # project() already created an empty cache entry, so FORCE is required for
+    # this default to take effect; an explicit -D value skips this branch.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum supported macOS version" FORCE)
+endif()
+
 find_package(PkgConfig QUIET)
 # std::thread is used by the thread pool. On glibc < 2.34 the pthread symbols
 # live in a separate library, so -pthread must be added explicitly; on newer

@@ -415,7 +415,9 @@ with ctar.open("out.ctar") as archive:
 GIL；`readbuffer()` 返回由内存归档缓冲区支撑的 `memoryview`，pyarrow/PIL 可直接使用而无需拷贝。
 错误以 `ctar.Error` 子类抛出（`NotFoundError`、`InvalidArgumentError`、`CorruptArchiveError`、
 `ArchiveIOError`、`TooLargeError`、`UnsupportedError`）。wheel 只包含 Python 扩展；C++ SDK 需通过
-`cmake --install` 单独安装。cibuildwheel 轮子留作后续；支持 Linux 和 macOS。
+`cmake --install` 单独安装。macOS 上 Python 构建默认使用 13.3 部署目标（可用
+`-DCMAKE_OSX_DEPLOYMENT_TARGET` 覆盖）；纯 C++ 构建仍需显式传入该参数。发布 wheel 时目标为
+macOS 13.3+ arm64 和 Linux x86_64。cibuildwheel 轮子留作后续。
 
 **暂不支持**：Windows、Intel Mac、arm64 Linux、glibc 低于 2.28 的系统（如 CentOS 7），以及使用 musl 的系统（如 Alpine）。
 

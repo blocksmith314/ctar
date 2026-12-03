@@ -436,7 +436,9 @@ I/O and decompression; `readbuffer()` returns a `memoryview` backed by the in-me
 pyarrow/PIL can consume it without copying. Errors raise `ctar.Error` subclasses (`NotFoundError`,
 `InvalidArgumentError`, `CorruptArchiveError`, `ArchiveIOError`, `TooLargeError`, `UnsupportedError`).
 The wheel contains only the Python extension; install the C++ SDK separately with `cmake --install`.
-Wheels via cibuildwheel are a follow-up; Linux and macOS are supported.
+On macOS, Python builds default to a 13.3 deployment target (override with
+`-DCMAKE_OSX_DEPLOYMENT_TARGET`); a plain C++ build still needs that flag explicitly. Published wheels,
+when available, will target macOS 13.3+ arm64 and Linux x86_64. Wheels via cibuildwheel are a follow-up.
 
 **Not supported**: Windows, Intel Macs, arm64 Linux, systems with glibc older than 2.28 (such as CentOS 7), and
 musl-based distributions such as Alpine.
