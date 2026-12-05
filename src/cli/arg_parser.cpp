@@ -76,6 +76,9 @@ COMMAND OPTIONS
         -f, --force
             Overwrite the output archive if it already exists.
 
+        Symlinks, FIFOs, sockets and device nodes are skipped during scanning;
+        only regular files and directories are archived.
+
     unpack:
         -f, --force
             Allow a non-empty output directory; existing files are replaced.

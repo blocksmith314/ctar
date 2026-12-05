@@ -19,6 +19,13 @@ It is a good fit for industries such as AI and autonomous driving that process l
 
 Run `ctar --help` for the rest.
 
+## Limitations
+
+- Symlinks, FIFOs, sockets and device nodes are **skipped silently** during `pack` (and when `tree`
+  scans a local directory); only regular files and directories are archived.
+- Packing a tree that contains no regular files fails with a non-zero exit status and leaves the
+  destination untouched: no archive is created, and an existing archive is not modified.
+
 ## Benchmark
 Benchmark environment: Apple Silicon macOS  
 Test dataset: [linux](https://github.com/torvalds/linux.git) source directory, ~100k files, approximately 2G in size.  
