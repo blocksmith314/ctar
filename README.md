@@ -14,7 +14,7 @@ It is a good fit for industries such as AI and autonomous driving that process l
 - **A layout built for cloud object storage** — the files of one directory are stored together, which makes block-level fetching and parallel reads cheap
 - **Optional compression** — `lz4` (default, favours speed), `lz4hc` (favours ratio) or `none`; already-compressed formats such as `jpeg`, `png` and `parquet` are skipped
 - **Tunable compression** — the lz4 acceleration factor or the lz4hc compression level can be set
-- **Full metadata preservation** — permissions, owner, group and modification time
+- **Metadata indexing** — the 9 rwx permission bits, owner, group and modification time are recorded in the index and shown by `ls` / `dump`; `unpack` does not restore them yet
 - **Inspect archives and local directories alike** — `tree` prints the directory tree, `ls` lists metadata, `dump` exports a filterable TSV index
 
 Run `ctar --help` for the rest.
