@@ -16,6 +16,13 @@ ctar（Cloud-era Tar）是一款受传统 tar 启发的现代归档工具，主�
 
 更多功能可用 `--help` 查看。
 
+## 限制
+
+- `pack`（以及 `tree` 扫描本地目录时）会**静默跳过**符号链接、FIFO、socket 和设备节点；
+  只有普通文件和目录会被归档。
+- 打包不含任何普通文件的目录会以非零状态失败，且目标路径保持不变：
+  不会创建新归档，也不会修改已有归档。
+
 ## 基准测试
 测试环境：Apple Silicon macOS  
 测试数据集：[linux](https://github.com/torvalds/linux.git) 源码目录, 文件数量约 10 万，大小约 2G   
