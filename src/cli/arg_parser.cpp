@@ -48,12 +48,12 @@ GLOBAL OPTIONS
     -V, --version
         Print version information and exit.
 
-    -t, --threads NUM
-        Number of worker threads for pack and unpack.
-        Default: number of CPU cores.
-
 COMMAND OPTIONS
     pack:
+        -t, --threads NUM
+            Number of worker threads (default: number of CPU cores).
+            Explicit values above 16 are clamped to 16.
+
         -c, --compression {lz4,lz4hc}
             Compression algorithm (default: lz4).
                 lz4     fast, lower ratio
@@ -67,7 +67,7 @@ COMMAND OPTIONS
                             Higher is faster and compresses less; each step
                             buys roughly +3% speed.
 
-                -c lz4hc    compression level, 2..12              (default 9)
+                -c lz4hc    compression level, 1..12              (default 9)
                             Levels 10..12 use the optimal parser and are
                             much slower.
 
@@ -80,6 +80,10 @@ COMMAND OPTIONS
         only regular files and directories are archived.
 
     unpack:
+        -t, --threads NUM
+            Number of worker threads (default: number of CPU cores).
+            Explicit values above 16 are clamped to 16.
+
         -f, --force
             Allow a non-empty output directory; existing files are replaced.
 
@@ -131,8 +135,6 @@ TSV COLUMNS (dump), in order
     offset  original_size  compressed_size  dir_name  file_name
 
     Fields are separated by TAB and records by LF
-
-Run 'ctar <command> --help' for the full option list of a command.
 )USAGE";
 } // namespace
 
@@ -498,11 +500,7 @@ namespace ctar::cli
                 while (pos < argc && argv[pos][0] == '-')
                 {
                     std::string_view op{argv[pos]};
-                    if (op == "-d")
-                        opt.enable_tree_dir_only = true;
-                    else if (op == "-s")
-                        opt.enable_tree_stats = true;
-                    else if (op == "--max-metadata-size")
+                    if (op == "--max-metadata-size")
                     {
                         ++pos;
                         if (pos >= argc)
@@ -858,11 +856,6 @@ namespace ctar::cli
             break;
         case CommandType::TREE:
             {
-                if (opt.enable_tree_dir_only || opt.enable_tree_stats)
-                {
-                    // TODO : show file stats of directory tree
-                    return error_run_time("selected options are not yet implemented");
-                }
                 Status status;
                 if (opt.pack_file_path.empty())
                 {

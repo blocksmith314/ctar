@@ -26,7 +26,7 @@ namespace ctar::cli
     {
         if (arg == "--help" || arg == "help")
             return CommandType::HELP;
-        if (arg == "--version" || arg == "-v" || arg == "version")
+        if (arg == "--version" || arg == "-v" || arg == "-V" || arg == "version")
             return CommandType::VERSION;
         if (arg == "pack")
             return CommandType::PACK;
@@ -57,8 +57,6 @@ namespace ctar::cli
         unsigned thread_cnt = 0;
         bool recursive{true};
         bool enable_human_readable = false;
-        bool enable_tree_dir_only = false;
-        bool enable_tree_stats = false;
         bool enable_dump_header = false;
         // Allow replacing existing entries (unpack) or an existing archive (pack).
         bool force = false;
