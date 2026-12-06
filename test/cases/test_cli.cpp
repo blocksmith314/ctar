@@ -40,10 +40,44 @@ namespace ctar
 
     TEST(ArgParserTest, VERSION)
     {
-        cli::CliOption opt{};
-        const std::vector<std::string_view> args{"ctar", "version"};
-        auto status = cli::ParseArgs(args, opt);
-        EXPECT_TRUE(status);
+        for (const std::string_view flag : {"version", "-v", "--version", "-V"})
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", flag};
+            auto status = cli::ParseArgs(args, opt);
+            ASSERT_TRUE(status) << flag;
+            EXPECT_EQ(opt.cmd, cli::CommandType::VERSION);
+        }
+    }
+
+    TEST(ArgParserTest, HelpMatchesParser)
+    {
+        std::ostringstream output;
+        {
+            test::CoutRedirectGuard redirect(output);
+            cli::PrintHelp();
+        }
+        const std::string help = output.str();
+        EXPECT_NE(help.find("-V, --version"), std::string::npos);
+        EXPECT_NE(help.find("1..12"), std::string::npos);
+        EXPECT_NE(help.find("Explicit values above 16 are clamped to 16"), std::string::npos);
+        EXPECT_EQ(help.find("Run 'ctar <command> --help'"), std::string::npos);
+    }
+
+    TEST(ArgParserTest, ExplicitThreadsAreClamped)
+    {
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "pack", "-t", "100", "./src", "out.ctar"};
+            ASSERT_TRUE(cli::ParseArgs(args, opt));
+            EXPECT_EQ(opt.thread_cnt, 16U);
+        }
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "unpack", "-t", "3", "in.ctar", "out"};
+            ASSERT_TRUE(cli::ParseArgs(args, opt));
+            EXPECT_EQ(opt.thread_cnt, 3U);
+        }
     }
 
     TEST(ArgParserTest, HASH)
@@ -391,6 +425,19 @@ namespace ctar
         std::vector<std::string_view> args{"ctar", "tree", "-z"};
         auto status = cli::ParseArgs(args, opt);
         EXPECT_FALSE(status);
+    }
+
+    TEST(ArgParserTest, TreeRemovedOptionsRejected)
+    {
+        for (const std::string_view option : {"-d", "-s"})
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "tree", option, "docs"};
+            auto status = cli::ParseArgs(args, opt);
+            ASSERT_FALSE(status) << option;
+            EXPECT_NE(status.error().err_message.find("unknown option for tree"), std::string::npos)
+                << status.error().message();
+        }
     }
 
     TEST(ArgParserTest, LsArchiveOnly)
