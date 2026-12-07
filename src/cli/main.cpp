@@ -9,8 +9,7 @@ int main(int argc, char** argv)
         ctar::cli::CliOption opt{};
         if (auto s = ctar::cli::ParseArgs(argc, argv, opt); !s)
         {
-            std::println(std::cout, "{}", s.error().err_message);
-            ctar::cli::PrintHelp();
+            ctar::cli::PrintParseError(s.error());
             return EXIT_FAILURE;
         }
         auto status = ctar::cli::RunCommand(opt);

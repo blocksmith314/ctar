@@ -140,7 +140,15 @@ TSV COLUMNS (dump), in order
 
 namespace ctar::cli
 {
-    void PrintHelp() { std::cout << kUsageText; }
+    void PrintHelp() { PrintHelp(std::cout); }
+
+    void PrintHelp(std::ostream& out) { out << kUsageText; }
+
+    void PrintParseError(const ErrorStatus& status)
+    {
+        std::println(std::cerr, "{}", status.err_message);
+        std::println(std::cerr, "Run 'ctar --help' for usage.");
+    }
 
     namespace
     {
@@ -485,7 +493,7 @@ namespace ctar::cli
                 if (opt.comp_config.compression_param != kLZ4AccDefault ||
                     opt.comp_config.compression_type != CompressionType::kLZ4)
                 {
-                    std::println(std::cout,
+                    std::println(std::cerr,
                                  "Warning: for the 'unpack' command, the -c and -p arguments have no effect; the "
                                  "program automatically adapts for decompression.");
                 }

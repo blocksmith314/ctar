@@ -64,6 +64,35 @@ namespace ctar
         EXPECT_EQ(help.find("Run 'ctar <command> --help'"), std::string::npos);
     }
 
+    TEST(ArgParserTest, ParseErrorGoesToStderr)
+    {
+        std::ostringstream out;
+        std::ostringstream err;
+        {
+            test::CoutRedirectGuard cout_guard(out);
+            test::CerrRedirectGuard cerr_guard(err);
+            cli::PrintParseError(error_invalid_arg("bad option").error());
+        }
+        EXPECT_TRUE(out.str().empty());
+        EXPECT_NE(err.str().find("bad option"), std::string::npos);
+        EXPECT_NE(err.str().find("Run 'ctar --help' for usage."), std::string::npos);
+    }
+
+    TEST(ArgParserTest, UnpackCompressionWarningGoesToStderr)
+    {
+        std::ostringstream out;
+        std::ostringstream err;
+        {
+            test::CoutRedirectGuard cout_guard(out);
+            test::CerrRedirectGuard cerr_guard(err);
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "unpack", "-c", "lz4hc", "in.ctar", "out"};
+            ASSERT_TRUE(cli::ParseArgs(args, opt));
+        }
+        EXPECT_TRUE(out.str().empty());
+        EXPECT_NE(err.str().find("have no effect"), std::string::npos);
+    }
+
     TEST(ArgParserTest, ExplicitThreadsAreClamped)
     {
         {
