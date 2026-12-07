@@ -1,5 +1,6 @@
 #ifndef CTAR_ARG_PARSER_H
 #define CTAR_ARG_PARSER_H
+#include <ostream>
 #include <string>
 #include "api/ctar.h"
 #include "src/core/options.h"
@@ -71,6 +72,10 @@ namespace ctar::cli
 
 
     void PrintHelp();
+    void PrintHelp(std::ostream& out);
+
+    /// @brief Report a command-line parse error on stderr with a short usage hint.
+    void PrintParseError(const ErrorStatus& status);
 
     std::string TrimTrailingSlash(std::string_view path);
 
