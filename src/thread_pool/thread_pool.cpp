@@ -11,9 +11,20 @@ namespace ctar
         worker_thread_cnt_ = thread_cnt;
 
         workers_.reserve(worker_thread_cnt_);
-        for (size_t i = 0; i < worker_thread_cnt_; ++i)
+        try
         {
-            workers_.emplace_back(&thread_pool::worker, this);
+            for (size_t i = 0; i < worker_thread_cnt_; ++i)
+            {
+                workers_.emplace_back(&thread_pool::worker, this);
+            }
+        }
+        catch (...)
+        {
+            // A partially constructed pool must not leave joinable threads
+            // behind: destroying them would call std::terminate.
+            stop();
+            join();
+            throw;
         }
     }
 

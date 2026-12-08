@@ -16,6 +16,17 @@ namespace ctar
     }
 
 
+    TEST(ThreadPoolTest, TaskExceptionPropagates)
+    {
+        ctar::thread_pool pool(2);
+        auto failed = pool.submit([]() -> int { throw std::runtime_error("boom"); });
+        EXPECT_THROW(failed.get(), std::runtime_error);
+
+        // The worker survives a throwing task and can run the next one.
+        auto next = pool.submit([] { return 42; });
+        EXPECT_EQ(next.get(), 42);
+    }
+
     TEST(ThreadPoolTest, SingleTask)
     {
         ctar::thread_pool pool(2);

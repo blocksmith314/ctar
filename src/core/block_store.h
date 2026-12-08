@@ -1,6 +1,7 @@
 #ifndef CTAR_BLOCK_STORE_H
 #define CTAR_BLOCK_STORE_H
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -176,6 +177,34 @@ namespace ctar
         /// One compressed block payload, recycled through the buffer pool.
         using BlockBuffer = RawBuffer;
 
+        /// Owns a pooled block buffer for the duration of a PackTask and returns
+        /// it to the pool on every exit path, including exceptions.
+        class BufferLease
+        {
+        public:
+            BufferLease(BlockStore* store, std::unique_ptr<BlockBuffer> buffer) :
+                store_(store), buffer_(std::move(buffer))
+            {
+            }
+            ~BufferLease()
+            {
+                if (buffer_)
+                {
+                    store_->ReturnBlockBuffer(std::move(buffer_));
+                }
+            }
+            BufferLease(const BufferLease&) = delete;
+            BufferLease& operator=(const BufferLease&) = delete;
+
+            [[nodiscard]] std::unique_ptr<BlockBuffer>& Get() noexcept { return buffer_; }
+            [[nodiscard]] BlockBuffer* operator->() const noexcept { return buffer_.get(); }
+            [[nodiscard]] BlockBuffer& operator*() const noexcept { return *buffer_; }
+
+        private:
+            BlockStore* store_;
+            std::unique_ptr<BlockBuffer> buffer_;
+        };
+
         struct PendingWriteItem
         {
             uint64_t block_id = 0;
@@ -188,6 +217,12 @@ namespace ctar
         std::deque<PendingWriteItem> pending_write_items_;
         bool pack_write_done_ = false;
         std::optional<ErrorStatus> writer_error_;
+        // Set once on the first pack error; wakes workers blocked on the buffer
+        // pool and makes new work bail out. Guarded by pack_queue_mutex_ when the
+        // error is recorded. Workers read it only at block boundaries (acquiring
+        // or queueing a buffer), never per file: a per-file atomic load measured
+        // as a repeatable pack regression on small-file trees.
+        std::atomic<bool> pack_cancelled_{false};
         std::string packed_file_;
         std::string target_path_;
 
@@ -215,6 +250,14 @@ namespace ctar
         ///        outlives the writer thread. The writer must not reopen by path.
         void WriterLoop(WriteFile* write_file);
 
+        /// @brief Record the first pack error and wake every waiter.
+        void CancelPipeline(const ErrorStatus& error);
+
+        [[nodiscard]] bool IsPipelineCancelled() const noexcept
+        {
+            return pack_cancelled_.load(std::memory_order_relaxed);
+        }
+
         /// @brief acquire BlockBuffer from available_block_buffers_
         std::unique_ptr<BlockBuffer> AcquireBlockBuffer();
 
@@ -226,7 +269,9 @@ namespace ctar
         /// @param buffers List of BlockBuffers to return, full container ownership is transferred
         void ReturnBlockBuffers(std::vector<std::unique_ptr<BlockBuffer>> buffers);
 
-        bool EnqueueBlockBuffer(uint64_t block_id, std::unique_ptr<BlockBuffer> buffer);
+        /// @param buffer moved out only when the item is queued; on failure the
+        ///        caller keeps ownership and can return it to the pool.
+        bool EnqueueBlockBuffer(uint64_t block_id, std::unique_ptr<BlockBuffer>& buffer);
 
 
     public:
