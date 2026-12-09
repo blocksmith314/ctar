@@ -185,12 +185,28 @@ namespace ctar
         return s;
     }
 
+    void BlockStore::CancelPipeline(const ErrorStatus& error)
+    {
+        {
+            std::lock_guard lock(pack_queue_mutex_);
+            if (!writer_error_)
+            {
+                writer_error_ = error;
+            }
+            pack_cancelled_.store(true, std::memory_order_relaxed);
+        }
+        block_buffer_available_.notify_all();
+        write_ready_.notify_all();
+    }
+
     std::unique_ptr<BlockStore::BlockBuffer> BlockStore::AcquireBlockBuffer()
     {
         std::unique_lock lock(pack_queue_mutex_);
-        block_buffer_available_.wait(lock,
-                                     [this] { return !available_block_buffers_.empty() || writer_error_.has_value(); });
-        if (writer_error_)
+        block_buffer_available_.wait(
+            lock,
+            [this]
+            { return !available_block_buffers_.empty() || writer_error_.has_value() || IsPipelineCancelled(); });
+        if (writer_error_ || IsPipelineCancelled())
         {
             return {};
         }
@@ -242,14 +258,16 @@ namespace ctar
         block_buffer_available_.notify_all();
     }
 
-    bool BlockStore::EnqueueBlockBuffer(const uint64_t block_id, std::unique_ptr<BlockBuffer> buffer)
+    bool BlockStore::EnqueueBlockBuffer(const uint64_t block_id, std::unique_ptr<BlockBuffer>& buffer)
     {
-        std::lock_guard lock(pack_queue_mutex_);
-        if (writer_error_ || pack_write_done_)
         {
-            return false;
+            std::lock_guard lock(pack_queue_mutex_);
+            if (writer_error_ || pack_write_done_ || IsPipelineCancelled())
+            {
+                return false;
+            }
+            pending_write_items_.push_back({block_id, std::move(buffer)});
         }
-        pending_write_items_.push_back({block_id, std::move(buffer)});
         write_ready_.notify_one();
         return true;
     }
@@ -258,8 +276,7 @@ namespace ctar
     {
         if (write_file == nullptr)
         {
-            std::unique_lock lock(pack_queue_mutex_);
-            writer_error_ = error_run_time("writer thread has no output file").error();
+            CancelPipeline(error_run_time("writer thread has no output file").error());
             return;
         }
         while (true)
@@ -267,11 +284,15 @@ namespace ctar
             std::vector<PendingWriteItem> all_write_tasks;
             {
                 std::unique_lock lock(pack_queue_mutex_);
-                write_ready_.wait(
-                    lock,
-                    [this] { return !pending_write_items_.empty() || pack_write_done_ || writer_error_.has_value(); });
+                write_ready_.wait(lock,
+                                  [this]
+                                  {
+                                      return !pending_write_items_.empty() || pack_write_done_ ||
+                                          writer_error_.has_value() || IsPipelineCancelled();
+                                  });
 
-                if (writer_error_.has_value() || (pending_write_items_.empty() && pack_write_done_))
+                if (writer_error_.has_value() || IsPipelineCancelled() ||
+                    (pending_write_items_.empty() && pack_write_done_))
                 {
                     break;
                 }
@@ -327,20 +348,20 @@ namespace ctar
                     write_status = write_file->RandomWriteV(iovs.data(), static_cast<int>(iovs.size()),
                                                         file_data_offset_ + batch_start);
                 }
-                if (!write_status)
+                const bool write_failed = !write_status;
+                if (write_failed)
                 {
                     batch_end = total;
-                    std::lock_guard lock(pack_queue_mutex_);
-                    writer_error_ =
-                        error_io("failed to write block to file: {}", write_status.error().err_message).error();
                 }
                 for (size_t i = pos; i < batch_end; ++i)
                 {
                     return_buffers.push_back(std::move(all_write_tasks[i].buffer));
                 }
                 ReturnBlockBuffers(std::move(return_buffers));
-                if (!write_status)
+                if (write_failed)
                 {
+                    CancelPipeline(
+                        error_io("failed to write block to file: {}", write_status.error().err_message).error());
                     return;
                 }
                 pos = batch_end;
@@ -357,8 +378,8 @@ namespace ctar
             RawBuffer& buffer;
             ~TrimReadBufferOnExit() { buffer.TrimTo(kMaxRetainedBufferBytes); }
         } trim_read_buffer{tls_read_buf};
-        auto compress_buffer = AcquireBlockBuffer();
-        if (!compress_buffer)
+        BufferLease compress_buffer(this, AcquireBlockBuffer());
+        if (!compress_buffer.Get())
         {
             std::lock_guard lock(pack_queue_mutex_);
             if (writer_error_)
@@ -383,7 +404,6 @@ namespace ctar
             auto file_name_status = pack_file_handle_.GetFileNameByFileId(fid);
             if (!file_name_status)
             {
-                ReturnBlockBuffer(std::move(compress_buffer));
                 return error_not_found("can't find file name of file id {}", fid);
             }
             std::string file_path = fs::path(block_meta.dir_stats.dir_path) / std::string(file_name_status.value());
@@ -403,13 +423,11 @@ namespace ctar
                     auto read_status = rf->Read(original_size, tls_read_buf.Data());
                     if (!read_status || read_status.value() != original_size)
                     {
-                        ReturnBlockBuffer(std::move(compress_buffer));
                         return error_io("fail to read data from {}", file_path);
                     }
                 }
                 else
                 {
-                    ReturnBlockBuffer(std::move(compress_buffer));
                     return error_not_found("read file fail: {}", file_path);
                 }
             }
@@ -428,8 +446,7 @@ namespace ctar
                 }
                 else if (compressed_size == 0)
                 {
-                    ReturnBlockBuffer(std::move(compress_buffer));
-                    return error_run_time("file id {} produced an empty payload", block_meta.file_ids[i]);
+                        return error_run_time("file id {} produced an empty payload", block_meta.file_ids[i]);
                 }
             }
             // 1. skip_compression = true
@@ -452,7 +469,7 @@ namespace ctar
         // 4K-aligned. Padding every block to 4K wasted up to 4 KiB per block and made
         // the writer submit bytes that were never part of the payload.
         block_meta.block_size = payload_offset;
-        if (!EnqueueBlockBuffer(block_meta.block_id, std::move(compress_buffer)))
+        if (!EnqueueBlockBuffer(block_meta.block_id, compress_buffer.Get()))
         {
             return error_run_time("pack writer stopped before task {} was queued", block_meta.block_id);
         }
@@ -617,73 +634,84 @@ namespace ctar
 
     Status BlockStore::SubmitAndAwaitTasks(TaskOperation op)
     {
-        thread_pool pool(thread_cnt_);
-        std::vector<std::future<Status>> futures;
-        futures.reserve(data_block_metas_.size());
-        switch (op)
+        try
         {
-        case TaskOperation::Pack:
-            // NOLINTNEXTLINE(modernize-loop-convert): avoid reference‑capture use‑after‑scope UB
-            for (size_t i = 0; i < data_block_metas_.size(); ++i)
+            thread_pool pool(thread_cnt_);
+            std::vector<std::future<Status>> futures;
+            futures.reserve(data_block_metas_.size());
+            switch (op)
             {
-                futures.push_back(pool.submit([this, i] { return this->PackTask(data_block_metas_[i]); }));
-            }
-            break;
-        case TaskOperation::Extract:
-            {
+            case TaskOperation::Pack:
                 // NOLINTNEXTLINE(modernize-loop-convert): avoid reference‑capture use‑after‑scope UB
                 for (size_t i = 0; i < data_block_metas_.size(); ++i)
                 {
-                    futures.push_back(pool.submit([this, i] { return this->UnPackTask(data_block_metas_[i]); }));
+                    futures.push_back(pool.submit([this, i] { return this->PackTask(data_block_metas_[i]); }));
+                }
+                break;
+            case TaskOperation::Extract:
+                {
+                    // NOLINTNEXTLINE(modernize-loop-convert): avoid reference‑capture use‑after‑scope UB
+                    for (size_t i = 0; i < data_block_metas_.size(); ++i)
+                    {
+                        futures.push_back(pool.submit([this, i] { return this->UnPackTask(data_block_metas_[i]); }));
+                    }
+                }
+                break;
+            default:
+                return error_run_time("unknown task operation");
+            }
+            std::optional<ErrorStatus> first_err;
+            for (size_t i = 0; i < futures.size(); ++i)
+            {
+                try
+                {
+                    auto result = futures[i].get();
+                    if (!result && !first_err.has_value())
+                    {
+                        std::println(std::cerr, "Task {} failed: {}", i, result.error().message());
+                        first_err = result.error();
+                        CancelPipeline(result.error());
+                        pool.stop();
+                        break;
+                    }
+                }
+                catch (const std::exception& e)
+                {
+                    std::println(std::cerr, "Task {} unexpected exception: {}", i, e.what());
+                    if (!first_err)
+                    {
+                        auto err_st = error_run_time("Task {} unexpected exception: {}", i, e.what());
+                        first_err = err_st.error();
+                        CancelPipeline(err_st.error());
+                        pool.stop();
+                        break;
+                    }
+                }
+                catch (...)
+                {
+                    std::println(std::cerr, "Task {} unknown exception", i);
+                    if (!first_err)
+                    {
+                        auto err_st = error_run_time("Task {} unknown exception", i);
+                        first_err = err_st.error();
+                        CancelPipeline(err_st.error());
+                        pool.stop();
+                        break;
+                    }
                 }
             }
-            break;
-        default:
-            return error_run_time("unknown task operation");
+            pool.wait();
+            if (first_err)
+            {
+                return std::unexpected(*first_err);
+            }
+            return {};
         }
-        std::optional<ErrorStatus> first_err;
-        for (size_t i = 0; i < futures.size(); ++i)
+        catch (...)
         {
-            try
-            {
-                auto result = futures[i].get();
-                if (!result && !first_err.has_value())
-                {
-                    std::println(std::cerr, "Task {} failed: {}", i, result.error().message());
-                    first_err = result.error();
-                    pool.stop();
-                    break;
-                }
-            }
-            catch (const std::exception& e)
-            {
-                std::println(std::cerr, "Task {} unexpected exception: {}", i, e.what());
-                if (!first_err)
-                {
-                    auto err_st = error_run_time("Task {} unexpected exception: {}", i, e.what());
-                    first_err = err_st.error();
-                    pool.stop();
-                    break;
-                }
-            }
-            catch (...)
-            {
-                std::println(std::cerr, "Task {} unknown exception", i);
-                if (!first_err)
-                {
-                    auto err_st = error_run_time("Task {} unknown exception", i);
-                    first_err = err_st.error();
-                    pool.stop();
-                    break;
-                }
-            }
+            CancelPipeline(error_run_time("pack task submission failed").error());
+            throw;
         }
-        pool.wait();
-        if (first_err)
-        {
-            return std::unexpected(*first_err);
-        }
-        return {};
     }
 
     namespace
@@ -851,16 +879,48 @@ namespace ctar
             pending_write_items_.clear();
             writer_error_.reset();
             pack_write_done_ = false;
+            pack_cancelled_.store(false, std::memory_order_relaxed);
             for (size_t i = 0; i < kBlockBufferCount; ++i)
             {
                 available_block_buffers_.push_back(std::make_unique<BlockBuffer>());
             }
         }
-        std::thread writer([this, output = write_file.get()] { WriterLoop(output); });
+        std::thread writer(
+            [this, output = write_file.get()]
+            {
+                try
+                {
+                    WriterLoop(output);
+                }
+                catch (const std::exception& e)
+                {
+                    CancelPipeline(error_run_time("writer thread failed: {}", e.what()).error());
+                }
+                catch (...)
+                {
+                    CancelPipeline(error_run_time("writer thread failed").error());
+                }
+            });
 
         // Will block here until all tasks (pack or unpack, not include the task that write data to disk) complete or
         // any task fails.
-        status = SubmitAndAwaitTasks(TaskOperation::Pack);
+        try
+        {
+            status = SubmitAndAwaitTasks(TaskOperation::Pack);
+        }
+        catch (...)
+        {
+            {
+                std::lock_guard lock(pack_queue_mutex_);
+                pack_write_done_ = true;
+            }
+            write_ready_.notify_one();
+            if (writer.joinable())
+            {
+                writer.join();
+            }
+            throw;
+        }
 
         {
             std::lock_guard lock(pack_queue_mutex_);

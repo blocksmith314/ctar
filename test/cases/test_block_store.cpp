@@ -1159,6 +1159,32 @@ namespace ctar
         };
     } // namespace
 
+    TEST(AtomicPack, ManyWorkersFailureReturnsAndLeavesNoArchive)
+    {
+        const fs::path root{"atomic_pack_many_workers"};
+        const fs::path source = root / "source";
+        const fs::path archive = root / "out.ctar";
+        fs::remove_all(root);
+        fs::create_directories(source);
+        // One block per directory, so the 64 workers compete for the 32 pooled
+        // buffers and cancellation has to wake the blocked ones.
+        for (int i = 0; i < 64; ++i)
+        {
+            const fs::path dir = source / std::format("d{}", i);
+            fs::create_directory(dir);
+            std::ofstream(dir / "a.txt") << "hello";
+        }
+
+        BlockStore store(64, CompressionConfig{});
+        ASSERT_TRUE(store.Scan(source.string()));
+        fs::remove(source / "d0" / "a.txt");
+        const Status status = store.PackPipeline(archive.string(), true);
+        ASSERT_FALSE(status);
+        EXPECT_FALSE(fs::exists(archive));
+
+        fs::remove_all(root);
+    }
+
     TEST(AtomicPack, FailingPackKeepsExistingArchive)
     {
         AtomicPackFixture fixture;
