@@ -195,13 +195,25 @@ namespace ctar
         }
 
         /// Open the output root. This path comes from the user, not from the archive,
-        /// so it may be reached through a symlink (for example /tmp on macOS).
-        ResultStatus<UniqueFd> OpenOutputRoot(const fs::path& root)
+        /// so it may be reached through a symlink (for example /tmp on macOS). When
+        /// the root did not exist before the run, @p follow_final is false so a
+        /// symlink substituted at the last moment cannot redirect extraction.
+        ResultStatus<UniqueFd> OpenOutputRoot(const fs::path& root, const bool follow_final = true)
         {
-            UniqueFd fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            int open_flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+            if (!follow_final)
+            {
+                open_flags |= O_NOFOLLOW;
+            }
+            UniqueFd fd(::open(root.c_str(), open_flags));
             if (!fd.IsValid())
             {
-                return error_io("failed to open output directory '{}': {}", root.string(), strerror(errno));
+                const int open_errno = errno;
+                if (open_errno == ELOOP)
+                {
+                    return error_io("refusing to use symlinked output directory '{}'", root.string());
+                }
+                return error_io("failed to open output directory '{}': {}", root.string(), strerror(open_errno));
             }
             return {std::move(fd)};
         }
@@ -1370,6 +1382,96 @@ namespace ctar
             ::closedir(dir);
         }
 
+        /// Remove every entry below @p owned_dir_fd, including real subdirectories,
+        /// without following symlinks. The directory itself is not removed. Takes
+        /// ownership of the descriptor.
+        void RemoveTreeNoFollow(const int owned_dir_fd)
+        {
+            DIR* dir = ::fdopendir(owned_dir_fd);
+            if (dir == nullptr)
+            {
+                ::close(owned_dir_fd);
+                return;
+            }
+            const int dir_fd = ::dirfd(dir);
+            while (const dirent* entry = ::readdir(dir))
+            {
+                if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0)
+                {
+                    continue;
+                }
+                struct stat st{};
+                if (::fstatat(dir_fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+                {
+                    continue;
+                }
+                if (S_ISDIR(st.st_mode))
+                {
+                    const int child = ::openat(dir_fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                    if (child >= 0)
+                    {
+                        RemoveTreeNoFollow(child);
+                        ::unlinkat(dir_fd, entry->d_name, AT_REMOVEDIR);
+                    }
+                }
+                else
+                {
+                    ::unlinkat(dir_fd, entry->d_name, 0);
+                }
+            }
+            ::closedir(dir);
+        }
+
+        /// Remove @p root itself after its contents were removed, but only when the
+        /// directory currently at that path is still the inode referenced by
+        /// @p root_fd. A concurrent rename or replacement therefore cannot redirect
+        /// the rollback to another directory.
+        void RemoveRootNoFollow(const int root_fd, const fs::path& root)
+        {
+            fs::path path = root;
+            while (path.filename().empty() && !path.parent_path().empty() && path.parent_path() != path)
+            {
+                path = path.parent_path();
+            }
+            const fs::path name = path.filename();
+            if (name.empty() || name == "." || name == "..")
+            {
+                return;
+            }
+            const fs::path parent = path.parent_path().empty() ? fs::path(".") : path.parent_path();
+            const int parent_fd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (parent_fd < 0)
+            {
+                return;
+            }
+            struct stat open_st{};
+            struct stat path_st{};
+            if (::fstat(root_fd, &open_st) == 0 &&
+                ::fstatat(parent_fd, name.c_str(), &path_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                S_ISDIR(path_st.st_mode) && path_st.st_dev == open_st.st_dev && path_st.st_ino == open_st.st_ino)
+            {
+                ::unlinkat(parent_fd, name.c_str(), AT_REMOVEDIR);
+            }
+            ::close(parent_fd);
+        }
+
+        /// Remove the root created by this run. The root is opened without following a
+        /// final symlink; if that fails, there is nothing safe to delete.
+        void RemoveCreatedRootNoFollow(const fs::path& root)
+        {
+            UniqueFd root_fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (!root_fd.IsValid())
+            {
+                return;
+            }
+            const int tree_fd = ::fcntl(root_fd.Get(), F_DUPFD_CLOEXEC, 0);
+            if (tree_fd >= 0)
+            {
+                RemoveTreeNoFollow(tree_fd);
+            }
+            RemoveRootNoFollow(root_fd.Get(), root);
+        }
+
         /// Remove the directories created by this run (deepest first), opening their
         /// parents without following symlinks. Best effort: an unsafe path is skipped
         /// instead of risking a delete outside the output root.
@@ -1401,8 +1503,15 @@ namespace ctar
         {
             if (remove_root)
             {
-                std::error_code ec;
-                fs::remove_all(root, ec);
+                // The root was created by this run. Remove its contents through the
+                // pinned descriptor, then unlink the same inode through its parent;
+                // a renamed or replaced root path cannot redirect the rollback.
+                const int tree_fd = ::fcntl(unpack_root_fd, F_DUPFD_CLOEXEC, 0);
+                if (tree_fd >= 0)
+                {
+                    RemoveTreeNoFollow(tree_fd);
+                }
+                RemoveRootNoFollow(unpack_root_fd, root);
                 return;
             }
             // Every file inside belongs to this attempt; remove them, then the
@@ -1968,18 +2077,16 @@ namespace ctar
         {
             if (target_missing)
             {
-                std::error_code ignored;
-                fs::remove_all(out_root, ignored);
+                RemoveCreatedRootNoFollow(out_root);
             }
             return error_io("failed to create output directory '{}': {}", out_root.string(), create_ec.message());
         }
-        auto root_fd_status = OpenOutputRoot(out_root);
+        auto root_fd_status = OpenOutputRoot(out_root, /*follow_final=*/!target_missing);
         if (!root_fd_status)
         {
             if (target_missing)
             {
-                std::error_code ignored;
-                fs::remove_all(out_root, ignored);
+                RemoveCreatedRootNoFollow(out_root);
             }
             return std::unexpected(root_fd_status.error());
         }

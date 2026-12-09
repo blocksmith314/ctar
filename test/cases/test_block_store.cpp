@@ -1,11 +1,14 @@
 #include <csignal>
+#include <fcntl.h>
 #include <fstream>
 #include <iterator>
 #include <random>
 #include <sstream>
+#include <sys/stat.h>
 #include <gtest/gtest.h>
 #include <ranges>
 #include <string>
+#include <unistd.h>
 
 #include <ctar/reader.h>
 
@@ -1519,6 +1522,35 @@ namespace ctar
             ASSERT_TRUE(store.UnPackPipeline(fixture.archive.string(), out_link.string()));
         }
         EXPECT_EQ(ReadWholeFile((real_out / fixture.source_dir / "top.txt").string()), "top");
+        fixture.Cleanup();
+    }
+
+    TEST(UnpackSymlink, RefusesFifoWithForce)
+    {
+        UnpackSymlinkFixture fixture;
+        fixture.Create();
+        fs::create_directories(fixture.OutSourceDir());
+        const fs::path fifo = fixture.OutSourceDir() / "top.txt";
+        ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+        // A reader makes O_WRONLY|O_NONBLOCK succeed; the fstat() regular-file check
+        // must reject the FIFO instead of writing into it.
+        const int reader = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK);
+        ASSERT_GE(reader, 0);
+
+        // A blocking regression terminates the test instead of hanging the suite.
+        ::alarm(10);
+        {
+            BlockStore store;
+            const Status status =
+                store.UnPackPipeline(fixture.archive.string(), fixture.out_dir.string(), /*force=*/true);
+            EXPECT_FALSE(status);
+            if (!status)
+            {
+                EXPECT_NE(status.error().message().find("non-regular"), std::string::npos) << status.error().message();
+            }
+        }
+        ::alarm(0);
+        ASSERT_EQ(::close(reader), 0);
         fixture.Cleanup();
     }
 

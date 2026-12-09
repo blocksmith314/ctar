@@ -520,7 +520,9 @@ namespace ctar
             return error_io("invalid file name for extraction: {}", display_name);
         }
         int open_flags = O_WRONLY | O_CREAT | O_NOFOLLOW | kOpenBaseFlags;
-        open_flags |= overwrite ? O_TRUNC : O_EXCL;
+        // O_NONBLOCK keeps a pre-existing FIFO from blocking the open; the fstat()
+        // below rejects anything that is not a regular file before truncating it.
+        open_flags |= overwrite ? O_NONBLOCK : O_EXCL;
         const int fd = ::openat(dir_fd, name.c_str(), open_flags, 0644);
         if (fd < 0)
         {
@@ -532,6 +534,23 @@ namespace ctar
             return error_io("fail to create or open file {}: {}", display_name, strerror(open_errno));
         }
         FdGuard guard(fd);
+        if (overwrite)
+        {
+            struct stat st{};
+            if (::fstat(fd, &st) != 0)
+            {
+                const int stat_errno = errno;
+                return error_io("fail to stat {}: {}", display_name, strerror(stat_errno));
+            }
+            if (!S_ISREG(st.st_mode))
+            {
+                return error_io("refusing to overwrite non-regular file {}", display_name);
+            }
+            if (::ftruncate(fd, 0) != 0)
+            {
+                return error_io("fail to truncate {}: {}", display_name, strerror(errno));
+            }
+        }
         auto ptr = std::make_unique<PosixWriteFile>(display_name, std::move(guard));
         return {std::move(ptr)};
     }
