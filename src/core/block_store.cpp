@@ -195,27 +195,40 @@ namespace ctar
         }
 
         /// Open the output root. This path comes from the user, not from the archive,
-        /// so it may be reached through a symlink (for example /tmp on macOS). When
-        /// the root did not exist before the run, @p follow_final is false so a
-        /// symlink substituted at the last moment cannot redirect extraction.
-        ResultStatus<UniqueFd> OpenOutputRoot(const fs::path& root, const bool follow_final = true)
+        /// so it may be reached through a symlink (for example /tmp on macOS).
+        ResultStatus<UniqueFd> OpenOutputRoot(const fs::path& root)
         {
-            int open_flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-            if (!follow_final)
-            {
-                open_flags |= O_NOFOLLOW;
-            }
-            UniqueFd fd(::open(root.c_str(), open_flags));
+            UniqueFd fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
             if (!fd.IsValid())
             {
-                const int open_errno = errno;
-                if (open_errno == ELOOP)
-                {
-                    return error_io("refusing to use symlinked output directory '{}'", root.string());
-                }
-                return error_io("failed to open output directory '{}': {}", root.string(), strerror(open_errno));
+                return error_io("failed to open output directory '{}': {}", root.string(), strerror(errno));
             }
             return {std::move(fd)};
+        }
+
+        /// Split the user-supplied output path into a parent directory and a final
+        /// component, ignoring trailing separators. The root is created with mkdirat()
+        /// through the parent when it does not exist yet.
+        struct RootPathParts
+        {
+            fs::path parent;
+            std::string name;
+        };
+
+        ResultStatus<RootPathParts> SplitRootPath(const fs::path& root)
+        {
+            fs::path path = root;
+            while (path.filename().empty() && !path.parent_path().empty() && path.parent_path() != path)
+            {
+                path = path.parent_path();
+            }
+            const std::string name = path.filename().string();
+            if (name.empty() || name == "." || name == "..")
+            {
+                return error_io("invalid output directory '{}'", root.string());
+            }
+            const fs::path parent = path.parent_path().empty() ? fs::path(".") : path.parent_path();
+            return RootPathParts{parent, name};
         }
 
         // A directory descriptor used only as a dirfd needs search permission, not
@@ -1410,8 +1423,25 @@ namespace ctar
                     const int child = ::openat(dir_fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
                     if (child >= 0)
                     {
-                        RemoveTreeNoFollow(child);
-                        ::unlinkat(dir_fd, entry->d_name, AT_REMOVEDIR);
+                        struct stat child_st{};
+                        if (::fstat(child, &child_st) == 0)
+                        {
+                            RemoveTreeNoFollow(child);
+                            // Only remove the directory if the name still refers to
+                            // the inode that was emptied; a concurrent replacement is
+                            // left alone.
+                            struct stat current{};
+                            if (::fstatat(dir_fd, entry->d_name, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+                                S_ISDIR(current.st_mode) && current.st_dev == child_st.st_dev &&
+                                current.st_ino == child_st.st_ino)
+                            {
+                                ::unlinkat(dir_fd, entry->d_name, AT_REMOVEDIR);
+                            }
+                        }
+                        else
+                        {
+                            ::close(child);
+                        }
                     }
                 }
                 else
@@ -1422,25 +1452,12 @@ namespace ctar
             ::closedir(dir);
         }
 
-        /// Remove @p root itself after its contents were removed, but only when the
-        /// directory currently at that path is still the inode referenced by
-        /// @p root_fd. A concurrent rename or replacement therefore cannot redirect
-        /// the rollback to another directory.
-        void RemoveRootNoFollow(const int root_fd, const fs::path& root)
+        /// Unlink the root created by this run, but only when the entry at @p name in
+        /// @p parent_fd still refers to the inode pinned by @p root_fd. A concurrent
+        /// rename or replacement therefore cannot redirect the rollback.
+        void RemoveRootNoFollow(const int root_fd, const int parent_fd, const std::string& name)
         {
-            fs::path path = root;
-            while (path.filename().empty() && !path.parent_path().empty() && path.parent_path() != path)
-            {
-                path = path.parent_path();
-            }
-            const fs::path name = path.filename();
-            if (name.empty() || name == "." || name == "..")
-            {
-                return;
-            }
-            const fs::path parent = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-            const int parent_fd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-            if (parent_fd < 0)
+            if (parent_fd < 0 || name.empty())
             {
                 return;
             }
@@ -1452,24 +1469,6 @@ namespace ctar
             {
                 ::unlinkat(parent_fd, name.c_str(), AT_REMOVEDIR);
             }
-            ::close(parent_fd);
-        }
-
-        /// Remove the root created by this run. The root is opened without following a
-        /// final symlink; if that fails, there is nothing safe to delete.
-        void RemoveCreatedRootNoFollow(const fs::path& root)
-        {
-            UniqueFd root_fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-            if (!root_fd.IsValid())
-            {
-                return;
-            }
-            const int tree_fd = ::fcntl(root_fd.Get(), F_DUPFD_CLOEXEC, 0);
-            if (tree_fd >= 0)
-            {
-                RemoveTreeNoFollow(tree_fd);
-            }
-            RemoveRootNoFollow(root_fd.Get(), root);
         }
 
         /// Remove the directories created by this run (deepest first), opening their
@@ -1498,20 +1497,20 @@ namespace ctar
 
         /// Undo the files and directories created by a failed extraction. Only valid
         /// when the destination had no files before the run.
-        void CleanupExtraction(const int unpack_root_fd, const fs::path& root,
-                               const std::vector<fs::path>& created_dirs, bool remove_root)
+        void CleanupExtraction(const int unpack_root_fd, const int root_parent_fd, const std::string& root_name,
+                               const fs::path& root, const std::vector<fs::path>& created_dirs, bool remove_root)
         {
             if (remove_root)
             {
                 // The root was created by this run. Remove its contents through the
-                // pinned descriptor, then unlink the same inode through its parent;
-                // a renamed or replaced root path cannot redirect the rollback.
+                // pinned descriptor, then unlink the same inode through the pinned
+                // parent; a renamed or replaced root path cannot redirect the rollback.
                 const int tree_fd = ::fcntl(unpack_root_fd, F_DUPFD_CLOEXEC, 0);
                 if (tree_fd >= 0)
                 {
                     RemoveTreeNoFollow(tree_fd);
                 }
-                RemoveRootNoFollow(unpack_root_fd, root);
+                RemoveRootNoFollow(unpack_root_fd, root_parent_fd, root_name);
                 return;
             }
             // Every file inside belongs to this attempt; remove them, then the
@@ -2069,28 +2068,59 @@ namespace ctar
         }
 
         // The root itself is user-supplied; everything below it comes from the
-        // archive. Create and open it once, then never follow a link below it; keeping
-        // the descriptor also pins cleanup to the directory this run wrote into.
-        std::error_code create_ec;
-        fs::create_directories(out_root, create_ec);
-        if (create_ec)
+        // archive. When it does not exist, create it with mkdirat() through a pinned
+        // parent and open that exact inode with O_NOFOLLOW, so the rollback never has
+        // to reopen the root path. An existing root may itself be reached through a
+        // symlink (for example /tmp on macOS).
+        UniqueFd root_fd;
+        UniqueFd root_parent_fd;
+        std::string root_name;
+        if (target_missing)
         {
-            if (target_missing)
+            auto parts = SplitRootPath(out_root);
+            if (!parts)
             {
-                RemoveCreatedRootNoFollow(out_root);
+                return std::unexpected(parts.error());
             }
-            return error_io("failed to create output directory '{}': {}", out_root.string(), create_ec.message());
+            std::error_code parent_ec;
+            fs::create_directories(parts.value().parent, parent_ec);
+            if (parent_ec)
+            {
+                return error_io("failed to create output directory parent '{}': {}",
+                                parts.value().parent.string(), parent_ec.message());
+            }
+            UniqueFd parent(::open(parts.value().parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            if (!parent.IsValid())
+            {
+                return error_io("failed to open output directory parent '{}': {}",
+                                parts.value().parent.string(), strerror(errno));
+            }
+            if (::mkdirat(parent.Get(), parts.value().name.c_str(), 0777) != 0)
+            {
+                return error_io("failed to create output directory '{}': {}", out_root.string(), strerror(errno));
+            }
+            UniqueFd created(::openat(parent.Get(), parts.value().name.c_str(),
+                                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (!created.IsValid())
+            {
+                // The empty directory was created, but it cannot be opened. Do not
+                // path-delete it: a concurrent replacement may own that name now.
+                return error_io("failed to open output directory '{}': {}", out_root.string(), strerror(errno));
+            }
+            root_fd = std::move(created);
+            root_parent_fd = std::move(parent);
+            root_name = parts.value().name;
         }
-        auto root_fd_status = OpenOutputRoot(out_root, /*follow_final=*/!target_missing);
-        if (!root_fd_status)
+        else
         {
-            if (target_missing)
+            auto root_fd_status = OpenOutputRoot(out_root);
+            if (!root_fd_status)
             {
-                RemoveCreatedRootNoFollow(out_root);
+                return std::unexpected(root_fd_status.error());
             }
-            return std::unexpected(root_fd_status.error());
+            root_fd = std::move(root_fd_status.value());
         }
-        unpack_root_fd_ = root_fd_status.value().Get();
+        unpack_root_fd_ = root_fd.Get();
         // Clear the member before the local descriptor is closed on every exit path.
         struct ResetUnpackRootFd
         {
@@ -2113,7 +2143,8 @@ namespace ctar
         {
             // The destination had no files before this run, so everything inside it is
             // ours: remove it and leave the destination the way we found it.
-            CleanupExtraction(root_fd_status.value().Get(), out_root, created_dirs_, target_missing);
+            CleanupExtraction(root_fd.Get(), root_parent_fd.Get(), root_name, out_root, created_dirs_,
+                              target_missing);
         }
         return status;
     }

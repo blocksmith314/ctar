@@ -1554,6 +1554,37 @@ namespace ctar
         fixture.Cleanup();
     }
 
+    TEST(UnpackPolicy, CreatesMissingOutputParents)
+    {
+        UnpackSymlinkFixture fixture;
+        fixture.Create();
+        const fs::path out = fixture.root / "nested" / "out";
+
+        {
+            BlockStore store;
+            ASSERT_TRUE(store.UnPackPipeline(fixture.archive.string(), out.string()));
+        }
+        EXPECT_EQ(ReadWholeFile((out / fixture.source_dir / "top.txt").string()), "top");
+        fixture.Cleanup();
+    }
+
+    TEST(UnpackSymlink, LeavesBrokenOutputSymlinkAlone)
+    {
+        UnpackSymlinkFixture fixture;
+        fixture.Create();
+        const fs::path out_link = fixture.root / "out_link";
+        std::error_code ec;
+        fs::create_symlink(fs::absolute(fixture.root / "missing"), out_link, ec);
+        ASSERT_FALSE(ec) << ec.message();
+
+        {
+            BlockStore store;
+            EXPECT_FALSE(store.UnPackPipeline(fixture.archive.string(), out_link.string()));
+        }
+        EXPECT_TRUE(fs::is_symlink(out_link));
+        fixture.Cleanup();
+    }
+
     TEST(ArchivePath, PacksAndUnpacksDotRoot)
     {
         struct CwdGuard

@@ -519,6 +519,20 @@ namespace ctar
         {
             return error_io("invalid file name for extraction: {}", display_name);
         }
+        if (overwrite)
+        {
+            // Reject an existing non-regular entry before opening it: opening a
+            // device can have side effects even when the open itself does not block.
+            struct stat path_st{};
+            if (::fstatat(dir_fd, name.c_str(), &path_st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(path_st.st_mode))
+            {
+                if (S_ISLNK(path_st.st_mode))
+                {
+                    return error_io("refusing to follow symlink while creating {}", display_name);
+                }
+                return error_io("refusing to overwrite non-regular file {}", display_name);
+            }
+        }
         int open_flags = O_WRONLY | O_CREAT | O_NOFOLLOW | kOpenBaseFlags;
         // O_NONBLOCK keeps a pre-existing FIFO from blocking the open; the fstat()
         // below rejects anything that is not a regular file before truncating it.
