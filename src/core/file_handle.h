@@ -65,6 +65,13 @@ namespace ctar
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFile(const std::string& file_name, bool truncate = false);
     /// @brief Create a new file exclusively (O_CREAT | O_EXCL); fails if it exists.
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileExclusive(const std::string& file_name);
+    /// @brief Create or open @p name relative to @p dir_fd, never following a symlink.
+    /// @param dir_fd directory handle the caller already opened; @p name is one component
+    /// @param name single path component (no separators, not "." or "..")
+    /// @param display_name full path used in diagnostics
+    /// @param overwrite truncate an existing regular file; otherwise fail if it exists
+    ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileAt(int dir_fd, const std::string& name,
+                                                                  const std::string& display_name, bool overwrite);
 
     // Bounds for a single read/write syscall. The kernel limits how much one call may
     // carry, and the two platforms react differently when the request is too large:

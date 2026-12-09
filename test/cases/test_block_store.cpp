@@ -309,6 +309,41 @@ namespace ctar
         EXPECT_FALSE(ResolveArchiveFile(root, "a", ""));
     }
 
+    TEST(ArchivePath, RejectsEmbeddedNul)
+    {
+        const fs::path root = "/tmp/out";
+        EXPECT_FALSE(ResolveArchiveDirectory(root, fs::path(std::string("a\0b", 3))));
+        EXPECT_FALSE(ResolveArchiveFile(root, "a", std::string_view("f\0x", 3)));
+    }
+
+    TEST(ArchivePath, MapsDotToOutputRoot)
+    {
+        const fs::path root = "/tmp/out";
+        auto dir = ResolveArchiveDirectory(root, ".");
+        ASSERT_TRUE(dir) << dir.error().message();
+        EXPECT_EQ(dir.value(), root);
+
+        auto trailing = ResolveArchiveDirectory(root, "./");
+        ASSERT_TRUE(trailing) << trailing.error().message();
+        EXPECT_EQ(trailing.value(), root);
+
+        auto file = ResolveArchiveFile(root, ".", "x.txt");
+        ASSERT_TRUE(file) << file.error().message();
+        EXPECT_EQ(file.value(), root / "x.txt");
+    }
+
+    TEST(ArchivePath, AcceptsTrailingSeparator)
+    {
+        const fs::path root = "/tmp/out";
+        auto dir = ResolveArchiveDirectory(root, "a/b/");
+        ASSERT_TRUE(dir) << dir.error().message();
+        EXPECT_EQ(dir.value(), fs::path("/tmp/out/a/b"));
+
+        auto file = ResolveArchiveFile(root, "a/", "x.txt");
+        ASSERT_TRUE(file) << file.error().message();
+        EXPECT_EQ(file.value(), fs::path("/tmp/out/a/x.txt"));
+    }
+
     TEST(BlockStoreHash, FileHashMatchesInlineHash)
     {
         const fs::path file = "hash_file_test.bin";
@@ -1311,6 +1346,33 @@ namespace ctar
 
             void Cleanup() const { fs::remove_all(root); }
         };
+
+        struct UnpackSymlinkFixture
+        {
+            fs::path root{"unpack_symlink_test"};
+            fs::path source_dir{root / "source"};
+            fs::path archive{root / "source.ctar"};
+            fs::path out_dir{root / "out"};
+            fs::path victim_dir{root / "victim"};
+
+            void Create()
+            {
+                fs::remove_all(root);
+                fs::create_directories(source_dir / "sub");
+                std::ofstream(source_dir / "sub" / "f.txt") << "hello";
+                std::ofstream(source_dir / "top.txt") << "top";
+                BlockStore store;
+                ASSERT_TRUE(store.Scan(source_dir.string()));
+                ASSERT_TRUE(store.PackPipeline(archive.string()));
+                fs::create_directories(victim_dir);
+            }
+
+            // The archive records source_dir as it was passed to Scan; extraction
+            // mirrors that path below out_dir.
+            [[nodiscard]] fs::path OutSourceDir() const { return out_dir / source_dir; }
+
+            void Cleanup() const { fs::remove_all(root); }
+        };
     } // namespace
 
     TEST(UnpackPolicy, RefusesNonEmptyOutputWithoutForce)
@@ -1390,6 +1452,115 @@ namespace ctar
         EXPECT_FALSE(fs::exists(fixture.out_dir / fixture.source_dir));
         EXPECT_FALSE(fs::exists(fixture.ExtractedFile()));
         fixture.Cleanup();
+    }
+
+    TEST(UnpackSymlink, RefusesDirectoryComponentSymlink)
+    {
+        UnpackSymlinkFixture fixture;
+        fixture.Create();
+        fs::create_directories(fixture.OutSourceDir());
+        std::error_code ec;
+        fs::create_directory_symlink(fs::absolute(fixture.victim_dir), fixture.OutSourceDir() / "sub", ec);
+        ASSERT_FALSE(ec) << ec.message();
+
+        {
+            BlockStore store;
+            const Status status =
+                store.UnPackPipeline(fixture.archive.string(), fixture.out_dir.string(), /*force=*/true);
+            EXPECT_FALSE(status);
+            if (!status)
+            {
+                EXPECT_NE(status.error().message().find("symlink"), std::string::npos) << status.error().message();
+            }
+        }
+        EXPECT_FALSE(fs::exists(fixture.victim_dir / "f.txt"));
+        EXPECT_TRUE(fs::is_symlink(fixture.OutSourceDir() / "sub"));
+        fixture.Cleanup();
+    }
+
+    TEST(UnpackSymlink, RefusesFileSymlink)
+    {
+        UnpackSymlinkFixture fixture;
+        fixture.Create();
+        fs::create_directories(fixture.OutSourceDir());
+        const fs::path victim_file = fixture.victim_dir / "top.txt";
+        std::ofstream(victim_file) << "safe";
+        std::error_code ec;
+        fs::create_symlink(fs::absolute(victim_file), fixture.OutSourceDir() / "top.txt", ec);
+        ASSERT_FALSE(ec) << ec.message();
+
+        {
+            BlockStore store;
+            const Status status =
+                store.UnPackPipeline(fixture.archive.string(), fixture.out_dir.string(), /*force=*/true);
+            EXPECT_FALSE(status);
+            if (!status)
+            {
+                EXPECT_NE(status.error().message().find("symlink"), std::string::npos) << status.error().message();
+            }
+        }
+        EXPECT_EQ(ReadWholeFile(victim_file.string()), "safe");
+        fixture.Cleanup();
+    }
+
+    TEST(UnpackSymlink, AllowsSymlinkedOutputRoot)
+    {
+        UnpackSymlinkFixture fixture;
+        fixture.Create();
+        const fs::path real_out = fixture.root / "real_out";
+        const fs::path out_link = fixture.root / "out_link";
+        fs::create_directories(real_out);
+        std::error_code ec;
+        fs::create_directory_symlink(fs::absolute(real_out), out_link, ec);
+        ASSERT_FALSE(ec) << ec.message();
+
+        {
+            BlockStore store;
+            ASSERT_TRUE(store.UnPackPipeline(fixture.archive.string(), out_link.string()));
+        }
+        EXPECT_EQ(ReadWholeFile((real_out / fixture.source_dir / "top.txt").string()), "top");
+        fixture.Cleanup();
+    }
+
+    TEST(ArchivePath, PacksAndUnpacksDotRoot)
+    {
+        struct CwdGuard
+        {
+            fs::path original;
+            ~CwdGuard()
+            {
+                std::error_code ec;
+                fs::current_path(original, ec);
+            }
+        } cwd_guard{fs::current_path()};
+
+        const fs::path root{"dot_root_test"};
+        const fs::path source = root / "source";
+        const fs::path archive = fs::absolute(root / "dot.ctar");
+        const fs::path out = fs::absolute(root / "out");
+        fs::remove_all(root);
+        fs::create_directories(source / "sub");
+        std::ofstream(source / "top.txt") << "top";
+        std::ofstream(source / "sub" / "f.txt") << "hello";
+
+        std::error_code chdir_ec;
+        fs::current_path(source, chdir_ec);
+        ASSERT_FALSE(chdir_ec) << chdir_ec.message();
+        {
+            BlockStore store;
+            ASSERT_TRUE(store.Scan("."));
+            ASSERT_TRUE(store.PackPipeline(archive.string()));
+        }
+        fs::current_path(cwd_guard.original, chdir_ec);
+        ASSERT_FALSE(chdir_ec) << chdir_ec.message();
+
+        {
+            BlockStore store;
+            ASSERT_TRUE(store.UnPackPipeline(archive.string(), out.string()));
+        }
+        EXPECT_EQ(ReadWholeFile((out / "top.txt").string()), "top");
+        EXPECT_EQ(ReadWholeFile((out / "sub" / "f.txt").string()), "hello");
+        fs::remove_all(root);
     }
 
     TEST(PackPolicy, RefusesToOverwriteArchiveWithoutForce)

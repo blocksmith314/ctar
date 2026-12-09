@@ -511,4 +511,29 @@ namespace ctar
         return {std::move(ptr)};
     }
 
+    ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileAt(const int dir_fd, const std::string& name,
+                                                                 const std::string& display_name, const bool overwrite)
+    {
+        if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos ||
+            name.find('\0') != std::string::npos)
+        {
+            return error_io("invalid file name for extraction: {}", display_name);
+        }
+        int open_flags = O_WRONLY | O_CREAT | O_NOFOLLOW | kOpenBaseFlags;
+        open_flags |= overwrite ? O_TRUNC : O_EXCL;
+        const int fd = ::openat(dir_fd, name.c_str(), open_flags, 0644);
+        if (fd < 0)
+        {
+            const int open_errno = errno;
+            if (open_errno == ELOOP)
+            {
+                return error_io("refusing to follow symlink while creating {}", display_name);
+            }
+            return error_io("fail to create or open file {}: {}", display_name, strerror(open_errno));
+        }
+        FdGuard guard(fd);
+        auto ptr = std::make_unique<PosixWriteFile>(display_name, std::move(guard));
+        return {std::move(ptr)};
+    }
+
 } // namespace ctar

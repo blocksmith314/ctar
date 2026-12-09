@@ -1,5 +1,6 @@
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <cstring>
@@ -184,6 +185,61 @@ namespace ctar::test
         auto rd = r.value()->Read(32, buf);
         ASSERT_TRUE(rd);
         ASSERT_EQ(std::string_view(buf, rd.value()), "NEW_CONTENT");
+    }
+
+    TEST_F(PosixFileHandleTest, WriteAtCreatesFileRelativeToDir)
+    {
+        const fs::path dir = "tmp_file_handle_at_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+
+        const fs::path file = dir / "file.txt";
+        {
+            auto w = ctar::NewPosixWriteFileAt(dir_fd, "file.txt", file.string(), false);
+            ASSERT_TRUE(w) << w.error().message();
+            constexpr std::string_view data = "hello at";
+            ASSERT_TRUE(w.value()->Write(data.size(), data.data()));
+        }
+        ASSERT_EQ(::close(dir_fd), 0);
+
+        auto r = ctar::NewPosixReadFile(file.string());
+        ASSERT_TRUE(r);
+        char buf[16]{};
+        auto n = r.value()->Read(sizeof(buf), buf);
+        ASSERT_TRUE(n);
+        EXPECT_EQ(std::string_view(buf, n.value()), "hello at");
+        fs::remove_all(dir);
+    }
+
+    TEST_F(PosixFileHandleTest, WriteAtNeverFollowsSymlink)
+    {
+        const fs::path dir = "tmp_file_handle_at_symlink_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path victim = dir / "victim.txt";
+        std::ofstream(victim) << "safe";
+        const fs::path link = dir / "link.txt";
+        std::error_code ec;
+        fs::create_symlink(fs::absolute(victim), link, ec);
+        ASSERT_FALSE(ec) << ec.message();
+
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+        // O_TRUNC path: the kernel refuses to follow the final symlink.
+        EXPECT_FALSE(ctar::NewPosixWriteFileAt(dir_fd, "link.txt", link.string(), true));
+        // O_EXCL path: the existing link is not replaced.
+        EXPECT_FALSE(ctar::NewPosixWriteFileAt(dir_fd, "link.txt", link.string(), false));
+
+        auto r = ctar::NewPosixReadFile(victim.string());
+        ASSERT_TRUE(r);
+        char buf[8]{};
+        auto n = r.value()->Read(sizeof(buf), buf);
+        ASSERT_TRUE(n);
+        EXPECT_EQ(std::string_view(buf, n.value()), "safe");
+        ASSERT_EQ(::close(dir_fd), 0);
+        fs::remove_all(dir);
     }
 
     TEST_F(PosixFileHandleTest, Sync)
