@@ -91,6 +91,11 @@ COMMAND OPTIONS
             Per-file decompressed-size limit (default 1G, 0 = unlimited).
             Files above it are rejected during unpack.
 
+        --max-unpack-memory SIZE
+            Aggregate transient memory for unpack buffers (default 1G,
+            0 = unlimited). A single block larger than the limit may run
+            alone.
+
         --max-metadata-size SIZE
             Per-archive limit on stored and uncompressed metadata for
             unpack/tree/ls/dump/stat (default 1G, 0 = unlimited). Larger
@@ -334,6 +339,21 @@ namespace ctar::cli
                     return error_invalid_arg("invalid size '{}' for {}; use e.g. 512M or 1G", argv[pos], op);
                 }
                 opt.max_decompressed_file_size = size;
+                ++pos;
+            }
+            else if (op == "--max-unpack-memory" && subcommand_name == "unpack")
+            {
+                ++pos;
+                if (pos >= argc)
+                {
+                    return error_invalid_arg("missing size after {}", op);
+                }
+                uint64_t size = 0;
+                if (!ParseSize(argv[pos], size))
+                {
+                    return error_invalid_arg("invalid size '{}' for {}; use e.g. 512M or 1G", argv[pos], op);
+                }
+                opt.max_unpack_memory_bytes = size;
                 ++pos;
             }
             else if (op == "--max-metadata-size" && subcommand_name == "unpack")
@@ -850,6 +870,7 @@ namespace ctar::cli
         case CommandType::UNPACK:
             {
                 store.SetMaxDecompressedFileSize(opt.max_decompressed_file_size);
+                store.SetMaxUnpackMemory(opt.max_unpack_memory_bytes);
                 if (Status status = store.UnPackPipeline(opt.source_path, opt.output_path, opt.force); !status)
                 {
                     return error_run_time("failed to unpack archive '{}': {}", opt.source_path,

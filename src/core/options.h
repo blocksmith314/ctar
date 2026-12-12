@@ -46,6 +46,11 @@ namespace ctar
     // override the limit with --max-decompressed-size.
     constexpr uint64_t kDefaultMaxDecompressedFileSize = 1ULL * unit::GiB;
 
+    // Default aggregate limit for the transient buffers held by concurrent unpack
+    // tasks (compressed block buffer plus decompression buffer). A single block
+    // larger than the limit may run alone; 0 disables the limit.
+    constexpr uint64_t kDefaultMaxUnpackMemoryBytes = 1ULL * unit::GiB;
+
     // Default per-archive limit for the uncompressed metadata region. Readers
     // reject larger metadata before allocating it; the CLI can override it with
     // --max-metadata-size (0 disables the limit).

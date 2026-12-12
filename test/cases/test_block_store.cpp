@@ -1585,6 +1585,21 @@ namespace ctar
         fixture.Cleanup();
     }
 
+    TEST(UnpackMemoryBudget, TinyBudgetStillUnpacks)
+    {
+        UnpackSymlinkFixture fixture;
+        fixture.Create();
+        {
+            BlockStore store;
+            // Every block is larger than the budget, so each one must run alone.
+            store.SetMaxUnpackMemory(1);
+            ASSERT_TRUE(store.UnPackPipeline(fixture.archive.string(), fixture.out_dir.string()));
+        }
+        EXPECT_EQ(ReadWholeFile((fixture.out_dir / fixture.source_dir / "top.txt").string()), "top");
+        EXPECT_EQ(ReadWholeFile((fixture.out_dir / fixture.source_dir / "sub" / "f.txt").string()), "hello");
+        fixture.Cleanup();
+    }
+
     TEST(ArchivePath, PacksAndUnpacksDotRoot)
     {
         struct CwdGuard

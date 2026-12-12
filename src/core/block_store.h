@@ -20,6 +20,7 @@
 #include "options.h"
 #include "src/thread_pool/thread_pool.h"
 #include "src/utils/status.h"
+#include "unpack_budget.h"
 namespace ctar
 {
     namespace fs = std::filesystem;
@@ -243,6 +244,9 @@ namespace ctar
         unsigned thread_cnt_ = 1;
         // Per-file decompression budget for unpack; 0 means unlimited.
         uint64_t max_decompressed_file_size_ = kDefaultMaxDecompressedFileSize;
+        // Aggregate transient-buffer budget for concurrent unpack tasks; 0 means unlimited.
+        uint64_t max_unpack_memory_bytes_ = kDefaultMaxUnpackMemoryBytes;
+        UnpackBudget unpack_budget_;
         // Per-archive uncompressed metadata budget for every reader; 0 means unlimited.
         uint64_t max_metadata_size_ = kDefaultMaxMetadataSize;
 
@@ -336,6 +340,9 @@ namespace ctar
 
         /// @brief Set the per-file decompression budget used by unpack (0 = unlimited).
         void SetMaxDecompressedFileSize(const uint64_t bytes) { max_decompressed_file_size_ = bytes; }
+
+        /// @brief Set the aggregate transient-buffer budget used by unpack (0 = unlimited).
+        void SetMaxUnpackMemory(const uint64_t bytes) { max_unpack_memory_bytes_ = bytes; }
 
         /// @brief Set the per-archive uncompressed metadata budget (0 = unlimited).
         void SetMaxMetadataSize(const uint64_t bytes) { max_metadata_size_ = bytes; }

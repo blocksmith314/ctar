@@ -122,6 +122,11 @@ filesystem that cannot create hard links the pack fails and asks for `--force`.
 `--max-decompressed-size SIZE` to change it (`0` disables the limit). Larger files
 are rejected until chunked unpacking (#38) lands.
 
+It also limits the aggregate transient buffers held by concurrent unpack tasks to
+1 GiB by default; use `--max-unpack-memory SIZE` to change it (`0` disables the
+limit). A single block larger than the limit may run alone, so one large file still
+unpacks, but a crafted archive cannot multiply memory by the thread count.
+
 Archive readers (`unpack`, `tree`, `ls`, `dump`, `stat`) also limit the stored
 and uncompressed metadata regions to 1 GiB by default; use
 `--max-metadata-size SIZE` to change it (`0` disables the limit). This keeps a

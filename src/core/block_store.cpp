@@ -388,6 +388,8 @@ namespace ctar
         }
         block_buffer_available_.notify_all();
         write_ready_.notify_all();
+        // Wake unpack tasks waiting for the aggregate memory budget.
+        unpack_budget_.Cancel();
     }
 
     std::unique_ptr<BlockStore::BlockBuffer> BlockStore::AcquireBlockBuffer()
@@ -709,6 +711,35 @@ namespace ctar
         }
         const int dir_fd = dir_fd_status.value().Get();
 
+        if (block_meta.file_orig_sizes.empty())
+        {
+            return error_corruption("block {} has no files", block_meta.block_id);
+        }
+        // Reserve the transient buffers this block will allocate before touching
+        // them. The reservation covers the compressed block buffer (or the buffer
+        // retained by this thread, whichever is larger) and the decompression buffer
+        // for the largest file in the block.
+        const uint64_t largest_file_size_bytes = std::ranges::max(block_meta.file_orig_sizes);
+        const uint64_t block_buffer_capacity_bytes = tls_block_buf.Capacity();
+        const uint64_t block_buffer_reservation_bytes =
+            std::max<uint64_t>(block_buffer_capacity_bytes, block_meta.block_size);
+        const uint64_t max_representable_bytes = std::numeric_limits<uint64_t>::max();
+        const uint64_t block_reservation_bytes =
+            largest_file_size_bytes > max_representable_bytes - block_buffer_reservation_bytes
+                ? max_representable_bytes
+                : block_buffer_reservation_bytes + largest_file_size_bytes;
+        auto budget_lease = unpack_budget_.AcquireReservation(block_reservation_bytes);
+        if (!budget_lease)
+        {
+            return error_run_time("unpack cancelled while waiting for the memory budget");
+        }
+
+        if (tls_block_buf.Capacity() < block_meta.block_size)
+        {
+            // The previous block's contents are dead; release before growing so the
+            // reservation covers the true peak instead of old and new buffers.
+            tls_block_buf.Release();
+        }
         uint64_t block_beg_pos = file_data_offset_ + block_meta.block_file_offset;
         tls_block_buf.EnsureCapacity(block_meta.block_size);
         struct TrimBlockBufferOnExit
@@ -727,6 +758,7 @@ namespace ctar
 
         size_t file_count = block_meta.file_ids.size();
         RawBuffer decompress_buffer;
+        decompress_buffer.EnsureCapacity(largest_file_size_bytes);
         uint64_t hash_value;
         for (size_t i = 0; i < file_count; ++i)
         {
@@ -2128,6 +2160,10 @@ namespace ctar
             ~ResetUnpackRootFd() { *slot = -1; }
         } reset_unpack_root_fd{&unpack_root_fd_};
 
+        // A BlockStore may be reused: clear cancellation left by an earlier run and
+        // start a fresh aggregate budget before submitting unpack tasks.
+        pack_cancelled_.store(false, std::memory_order_relaxed);
+        unpack_budget_.Reset(max_unpack_memory_bytes_);
         created_dirs_.clear();
         track_created_dirs_ = !target_missing;
         // Only a non-empty destination accepted through --force may be overwritten;

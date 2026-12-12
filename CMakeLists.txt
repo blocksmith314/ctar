@@ -97,6 +97,7 @@ set(CORE_SOURCES
         src/core/block_store.cpp
         src/core/file_format.cpp
         src/core/file_handle.cpp
+        src/core/unpack_budget.cpp
         src/core/version.cpp
         src/utils/coding.cpp
         src/thread_pool/thread_pool.cpp
@@ -248,6 +249,7 @@ if (BUILD_TEST)
             test/cases/test_sorted_map.cpp
             test/cases/test_status.cpp
             test/cases/test_thread_pool.cpp
+            test/cases/test_unpack_budget.cpp
             test/cases/test_version.cpp
             test/cases/test_xxhash.cpp
     )

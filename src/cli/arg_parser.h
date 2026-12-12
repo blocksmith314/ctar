@@ -63,6 +63,8 @@ namespace ctar::cli
         bool force = false;
         // Per-file decompressed-size limit for unpack; 0 disables the limit.
         uint64_t max_decompressed_file_size = kDefaultMaxDecompressedFileSize;
+        // Aggregate transient-memory limit for concurrent unpack tasks; 0 disables it.
+        uint64_t max_unpack_memory_bytes = kDefaultMaxUnpackMemoryBytes;
         // Per-archive uncompressed metadata limit for archive readers; 0 disables it.
         uint64_t max_metadata_size = kDefaultMaxMetadataSize;
 
