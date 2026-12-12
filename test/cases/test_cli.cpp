@@ -207,6 +207,33 @@ namespace ctar
         }
     }
 
+    TEST(ArgParserTest, CommandUnpackMaxUnpackMemory)
+    {
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "unpack", "--max-unpack-memory", "2G", "in.ctar",
+                                                     "out"};
+            const auto status = cli::ParseArgs(args, opt);
+            EXPECT_TRUE(status);
+            EXPECT_EQ(opt.cmd, cli::CommandType::UNPACK);
+            EXPECT_EQ(opt.max_unpack_memory_bytes, 2ULL * unit::GiB);
+        }
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "unpack", "--max-unpack-memory", "0", "in.ctar",
+                                                     "out"};
+            const auto status = cli::ParseArgs(args, opt);
+            EXPECT_TRUE(status);
+            EXPECT_EQ(opt.max_unpack_memory_bytes, 0U);
+        }
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "unpack", "--max-unpack-memory", "2X", "in.ctar",
+                                                     "out"};
+            EXPECT_FALSE(cli::ParseArgs(args, opt));
+        }
+    }
+
     TEST(ArgParserTest, CommandMaxMetadataSize)
     {
         {

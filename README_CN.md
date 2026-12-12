@@ -112,6 +112,10 @@ ctar dump pack_file.ctar
 `--max-decompressed-size SIZE` 调整（`0` 表示不限制）。超过预算的文件会被拒绝，
 在分块支持（#38）落地前需要显式调大预算。
 
+解包还会把并发任务的临时缓冲总量限制在 1 GiB；可用
+`--max-unpack-memory SIZE` 调整（`0` 表示不限制）。超过总预算的单个 block 可以独占运行，
+因此大文件仍可解包，但恶意归档无法再按线程数放大内存占用。
+
 归档读取命令（`unpack`、`tree`、`ls`、`dump`、`stat`）还会把存储和未压缩 metadata
 都限制为 1 GiB；可用 `--max-metadata-size SIZE` 调整（`0` 表示不限制）。这样小的
 恶意归档无法膨胀成数 GiB 的 metadata 缓冲区。
