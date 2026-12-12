@@ -23,6 +23,10 @@ Run `ctar --help` for the rest.
 
 - Symlinks, FIFOs, sockets and device nodes are **skipped silently** during `pack` (and when `tree`
   scans a local directory); only regular files and directories are archived.
+- `unpack` never follows symlinks inside the destination directory, even with `--force`: an archive
+  path whose directory or file component is a symlink fails instead of writing through it. `--force`
+  overwrites existing regular files only. The output directory path itself is supplied by the user
+  and may be reached through a symlink (for example `/tmp` on macOS).
 - Packing a tree that contains no regular files fails with a non-zero exit status and leaves the
   destination untouched: no archive is created, and an existing archive is not modified.
 

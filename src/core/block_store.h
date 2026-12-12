@@ -231,6 +231,14 @@ namespace ctar
         // destination already existed (otherwise the whole directory is removed).
         std::vector<fs::path> created_dirs_;
         bool track_created_dirs_ = false;
+        // Directory handle for the current unpack run. Opening the output root once
+        // keeps every task and the rollback relative to the same directory even if the
+        // root path is renamed or replaced while extraction is running.
+        int unpack_root_fd_ = -1;
+        // True when --force may overwrite files that existed before this run.
+        // Unpack opens with O_TRUNC only then; otherwise it uses O_EXCL, so a
+        // concurrently created entry is never replaced.
+        bool overwrite_existing_files_ = false;
         CompressionConfig compression_config_;
         unsigned thread_cnt_ = 1;
         // Per-file decompression budget for unpack; 0 means unlimited.

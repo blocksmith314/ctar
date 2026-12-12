@@ -1,11 +1,13 @@
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <cstring>
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "gtest/gtest.h"
@@ -184,6 +186,97 @@ namespace ctar::test
         auto rd = r.value()->Read(32, buf);
         ASSERT_TRUE(rd);
         ASSERT_EQ(std::string_view(buf, rd.value()), "NEW_CONTENT");
+    }
+
+    TEST_F(PosixFileHandleTest, WriteAtCreatesFileRelativeToDir)
+    {
+        const fs::path dir = "tmp_file_handle_at_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+
+        const fs::path file = dir / "file.txt";
+        {
+            auto w = ctar::NewPosixWriteFileAt(dir_fd, "file.txt", file.string(), false);
+            ASSERT_TRUE(w) << w.error().message();
+            constexpr std::string_view data = "hello at";
+            ASSERT_TRUE(w.value()->Write(data.size(), data.data()));
+        }
+        ASSERT_EQ(::close(dir_fd), 0);
+
+        auto r = ctar::NewPosixReadFile(file.string());
+        ASSERT_TRUE(r);
+        char buf[16]{};
+        auto n = r.value()->Read(sizeof(buf), buf);
+        ASSERT_TRUE(n);
+        EXPECT_EQ(std::string_view(buf, n.value()), "hello at");
+        fs::remove_all(dir);
+    }
+
+    TEST_F(PosixFileHandleTest, WriteAtNeverFollowsSymlink)
+    {
+        const fs::path dir = "tmp_file_handle_at_symlink_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path victim = dir / "victim.txt";
+        std::ofstream(victim) << "safe";
+        const fs::path link = dir / "link.txt";
+        std::error_code ec;
+        fs::create_symlink(fs::absolute(victim), link, ec);
+        ASSERT_FALSE(ec) << ec.message();
+
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+        // O_TRUNC path: the kernel refuses to follow the final symlink.
+        EXPECT_FALSE(ctar::NewPosixWriteFileAt(dir_fd, "link.txt", link.string(), true));
+        // O_EXCL path: the existing link is not replaced.
+        EXPECT_FALSE(ctar::NewPosixWriteFileAt(dir_fd, "link.txt", link.string(), false));
+
+        auto r = ctar::NewPosixReadFile(victim.string());
+        ASSERT_TRUE(r);
+        char buf[8]{};
+        auto n = r.value()->Read(sizeof(buf), buf);
+        ASSERT_TRUE(n);
+        EXPECT_EQ(std::string_view(buf, n.value()), "safe");
+        ASSERT_EQ(::close(dir_fd), 0);
+        fs::remove_all(dir);
+    }
+
+    TEST_F(PosixFileHandleTest, WriteAtRejectsFifoWhenOverwriting)
+    {
+        const fs::path dir = "tmp_file_handle_at_fifo_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path fifo = dir / "fifo";
+        ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+        // Keep a reader open so O_WRONLY|O_NONBLOCK would succeed; the fstat()
+        // regular-file check is what has to reject the FIFO.
+        const int reader = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK);
+        ASSERT_GE(reader, 0);
+
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+        // If openat() ever blocks again, SIGALRM terminates the test instead of
+        // hanging the suite.
+        ::alarm(5);
+        auto w = ctar::NewPosixWriteFileAt(dir_fd, "fifo", fifo.string(), true);
+        ::alarm(0);
+        EXPECT_FALSE(w);
+        if (!w)
+        {
+            EXPECT_NE(w.error().message().find("non-regular"), std::string::npos) << w.error().message();
+        }
+
+        ASSERT_EQ(::close(reader), 0);
+        // Without a reader the non-blocking open must fail immediately as well.
+        ::alarm(5);
+        auto w_no_reader = ctar::NewPosixWriteFileAt(dir_fd, "fifo", fifo.string(), true);
+        ::alarm(0);
+        EXPECT_FALSE(w_no_reader);
+
+        ASSERT_EQ(::close(dir_fd), 0);
+        fs::remove_all(dir);
     }
 
     TEST_F(PosixFileHandleTest, Sync)

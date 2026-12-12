@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
+#include <dirent.h>
 #include <expected>
 #include <fcntl.h>
 #include <fstream>
@@ -9,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <ranges>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <thread>
 #include <unordered_set>
@@ -89,26 +93,212 @@ namespace ctar
 
     namespace
     {
-        /// Join an archive-stored path under @p root and reject anything that would
-        /// escape it. The archive is untrusted: its paths may be absolute or contain
-        /// "..", and neither may reach outside the output directory.
-        ResultStatus<fs::path> ResolveUnderRoot(const fs::path& root, const fs::path& stored)
+        /// Owns a file descriptor and makes it move-only so it can be returned
+        /// through ResultStatus.
+        class UniqueFd
         {
-            // relative_path() drops a leading root, so an archive that recorded an
-            // absolute path still lands inside the output directory.
-            const fs::path relative = stored.relative_path().lexically_normal();
+        public:
+            UniqueFd() = default;
+            explicit UniqueFd(const int fd) noexcept : fd_(fd) {}
+            ~UniqueFd() { Reset(); }
+
+            UniqueFd(const UniqueFd&) = delete;
+            UniqueFd& operator=(const UniqueFd&) = delete;
+            UniqueFd(UniqueFd&& other) noexcept : fd_(other.fd_) { other.fd_ = -1; }
+            UniqueFd& operator=(UniqueFd&& other) noexcept
+            {
+                if (this != &other)
+                {
+                    Reset();
+                    fd_ = other.fd_;
+                    other.fd_ = -1;
+                }
+                return *this;
+            }
+
+            [[nodiscard]] int Get() const noexcept { return fd_; }
+            [[nodiscard]] bool IsValid() const noexcept { return fd_ >= 0; }
+
+            void Reset(const int fd = -1) noexcept
+            {
+                if (fd_ >= 0)
+                {
+                    ::close(fd_);
+                }
+                fd_ = fd;
+            }
+
+        private:
+            int fd_ = -1;
+        };
+
+        /// Validate an archive-stored path and split it into single components.
+        /// relative_path() drops a leading root, so an absolute path recorded by the
+        /// archive still lands inside the output directory.
+        ResultStatus<std::vector<std::string>> SplitArchivePath(const fs::path& stored)
+        {
+            fs::path relative = stored.relative_path().lexically_normal();
+            // lexically_normal() keeps a trailing separator ("dir/"); drop it so the
+            // final empty component is not mistaken for an invalid one.
+            if (!relative.empty() && relative.filename().empty())
+            {
+                relative = relative.parent_path();
+            }
             if (relative.empty())
             {
                 return error_corruption("archive entry '{}' has an empty path", stored.string());
             }
+            if (relative == ".")
+            {
+                // `ctar pack . archive` records the root as "."; it maps to the
+                // output root and has no components of its own.
+                return std::vector<std::string>{};
+            }
+            std::vector<std::string> components;
             for (const fs::path& part : relative)
             {
-                if (part == "..")
+                const std::string name = part.string();
+                if (name == "..")
                 {
                     return error_corruption("archive entry '{}' escapes the output directory", stored.string());
                 }
+                if (name.empty() || name == "." || name.find('/') != std::string::npos ||
+                    name.find('\0') != std::string::npos)
+                {
+                    return error_corruption("archive entry '{}' has an invalid path component", stored.string());
+                }
+                components.push_back(name);
+            }
+            return components;
+        }
+
+        /// Join an archive-stored path under @p root and reject anything that would
+        /// escape it. Used for display paths and by the archive-path tests; the
+        /// extraction path itself is opened component by component below.
+        ResultStatus<fs::path> ResolveUnderRoot(const fs::path& root, const fs::path& stored)
+        {
+            auto components = SplitArchivePath(stored);
+            if (!components)
+            {
+                return std::unexpected(components.error());
+            }
+            if (components.value().empty())
+            {
+                return root.lexically_normal();
+            }
+            fs::path relative;
+            for (const std::string& component : components.value())
+            {
+                relative /= component;
             }
             return (root / relative).lexically_normal();
+        }
+
+        /// Open the output root. This path comes from the user, not from the archive,
+        /// so it may be reached through a symlink (for example /tmp on macOS).
+        ResultStatus<UniqueFd> OpenOutputRoot(const fs::path& root)
+        {
+            UniqueFd fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            if (!fd.IsValid())
+            {
+                return error_io("failed to open output directory '{}': {}", root.string(), strerror(errno));
+            }
+            return {std::move(fd)};
+        }
+
+        /// Split the user-supplied output path into a parent directory and a final
+        /// component, ignoring trailing separators. The root is created with mkdirat()
+        /// through the parent when it does not exist yet.
+        struct RootPathParts
+        {
+            fs::path parent;
+            std::string name;
+        };
+
+        ResultStatus<RootPathParts> SplitRootPath(const fs::path& root)
+        {
+            fs::path path = root;
+            while (path.filename().empty() && !path.parent_path().empty() && path.parent_path() != path)
+            {
+                path = path.parent_path();
+            }
+            const std::string name = path.filename().string();
+            if (name.empty() || name == "." || name == "..")
+            {
+                return error_io("invalid output directory '{}'", root.string());
+            }
+            const fs::path parent = path.parent_path().empty() ? fs::path(".") : path.parent_path();
+            return RootPathParts{parent, name};
+        }
+
+        // A directory descriptor used only as a dirfd needs search permission, not
+        // read permission. macOS has O_SEARCH for exactly this; elsewhere O_RDONLY is
+        // the portable form.
+#if defined(O_SEARCH)
+        constexpr int kDirectoryOpenFlags = O_SEARCH | O_DIRECTORY;
+#else
+        constexpr int kDirectoryOpenFlags = O_RDONLY | O_DIRECTORY;
+#endif
+
+        /// Open one directory component without following symlinks. When
+        /// @p create_missing is true, ENOENT creates it with mkdirat() and records
+        /// @p display in @p created.
+        ResultStatus<UniqueFd> OpenDirectoryComponent(const int parent_fd, const std::string& name,
+                                                      const bool create_missing, const fs::path& display,
+                                                      std::vector<fs::path>* created)
+        {
+            int fd = ::openat(parent_fd, name.c_str(), kDirectoryOpenFlags | O_NOFOLLOW | O_CLOEXEC);
+            if (fd < 0 && errno == ENOENT && create_missing)
+            {
+                if (::mkdirat(parent_fd, name.c_str(), 0777) == 0)
+                {
+                    if (created != nullptr)
+                    {
+                        created->push_back(display);
+                    }
+                }
+                else if (errno != EEXIST)
+                {
+                    return error_io("failed to create directory '{}': {}", display.string(), strerror(errno));
+                }
+                fd = ::openat(parent_fd, name.c_str(), kDirectoryOpenFlags | O_NOFOLLOW | O_CLOEXEC);
+            }
+            if (fd < 0)
+            {
+                const int open_errno = errno;
+                if (open_errno == ELOOP)
+                {
+                    return error_io("refusing to extract through symlink '{}'", display.string());
+                }
+                return error_io("failed to open directory '{}': {}", display.string(), strerror(open_errno));
+            }
+            return {UniqueFd(fd)};
+        }
+
+        /// Open @p components below @p root_fd without following symlinks. When
+        /// @p create_missing is true, missing components are created with mkdirat()
+        /// and their full display paths are appended to @p created.
+        ResultStatus<UniqueFd> OpenDirectoryNoFollow(const int root_fd, const std::vector<std::string>& components,
+                                                     const bool create_missing, std::vector<fs::path>* created,
+                                                     const fs::path& display_root)
+        {
+            UniqueFd current(::fcntl(root_fd, F_DUPFD_CLOEXEC, 0));
+            if (!current.IsValid())
+            {
+                return error_io("failed to duplicate output directory handle: {}", strerror(errno));
+            }
+            fs::path display = display_root;
+            for (const std::string& name : components)
+            {
+                display /= name;
+                auto next = OpenDirectoryComponent(current.Get(), name, create_missing, display, created);
+                if (!next)
+                {
+                    return std::unexpected(next.error());
+                }
+                current = std::move(next.value());
+            }
+            return {std::move(current)};
         }
     } // namespace
 
@@ -123,7 +313,8 @@ namespace ctar
         const fs::path name(file_name);
         // A file entry names exactly one component: a crafted archive could otherwise
         // put separators or ".." here and place the file somewhere else.
-        if (name.empty() || name.has_parent_path() || name == "." || name == "..")
+        if (name.empty() || name.has_parent_path() || name == "." || name == ".." ||
+            file_name.find('\0') != std::string_view::npos)
         {
             return error_corruption("archive entry has an invalid file name '{}'", file_name);
         }
@@ -489,6 +680,35 @@ namespace ctar
             }
             read_file_ptr = std::move(read_file_status.value());
         }
+        // The archive is untrusted: resolve the block's directory once and open it
+        // without following any symlink, then create the files relative to that fd.
+        const fs::path out_root(target_path_);
+        const fs::path archive_dir(std::string(block_meta.dir_stats.dir_path));
+        auto archive_components = SplitArchivePath(archive_dir);
+        if (!archive_components)
+        {
+            return std::unexpected(archive_components.error());
+        }
+        // Display path for diagnostics; built once per block instead of resolving
+        // the full archive path for every file.
+        fs::path display_dir = out_root;
+        for (const std::string& component : archive_components.value())
+        {
+            display_dir /= component;
+        }
+        const std::string display_dir_str = display_dir.string();
+        if (unpack_root_fd_ < 0)
+        {
+            return error_run_time("unpack output directory is not open");
+        }
+        auto dir_fd_status =
+            OpenDirectoryNoFollow(unpack_root_fd_, archive_components.value(), false, nullptr, out_root);
+        if (!dir_fd_status)
+        {
+            return std::unexpected(dir_fd_status.error());
+        }
+        const int dir_fd = dir_fd_status.value().Get();
+
         uint64_t block_beg_pos = file_data_offset_ + block_meta.block_file_offset;
         tls_block_buf.EnsureCapacity(block_meta.block_size);
         struct TrimBlockBufferOnExit
@@ -506,10 +726,6 @@ namespace ctar
         }
 
         size_t file_count = block_meta.file_ids.size();
-        // The archive is untrusted: resolve every entry against the output directory
-        // and refuse anything that would land outside it.
-        const fs::path out_root(target_path_);
-        const fs::path archive_dir(std::string(block_meta.dir_stats.dir_path));
         RawBuffer decompress_buffer;
         uint64_t hash_value;
         for (size_t i = 0; i < file_count; ++i)
@@ -521,12 +737,8 @@ namespace ctar
                 return error_not_found("failed to find file name in block_{}", block_meta.block_id);
             }
             const uint64_t file_offset = block_meta.file_offsets[i];
-            auto output_path = ResolveArchiveFile(out_root, archive_dir, file_name_status.value());
-            if (!output_path)
-            {
-                return std::unexpected(output_path.error());
-            }
-            const std::string output_file_name = output_path.value().string();
+            const std::string file_name(file_name_status.value());
+            const std::string output_file_name = display_dir_str + "/" + file_name;
             if (block_meta.file_orig_sizes[i] > 0)
             {
                 if (max_decompressed_file_size_ > 0 &&
@@ -555,10 +767,10 @@ namespace ctar
                                         output_file_name);
             }
 
-            auto w_file_status = NewPosixWriteFile(output_file_name, true);
+            auto w_file_status = NewPosixWriteFileAt(dir_fd, file_name, output_file_name, overwrite_existing_files_);
             if (!w_file_status)
             {
-                return error_io("failed to create file: {} for write", output_file_name);
+                return std::unexpected(w_file_status.error());
             }
             auto& w_file = w_file_status.value();
             Status write_status = w_file->Write(block_meta.file_orig_sizes[i], decompress_buffer.Data());
@@ -1141,102 +1353,235 @@ namespace ctar
             return false;
         }
 
-        /// create_directories() that remembers which directories it actually created,
-        /// so a failed extraction can restore an empty destination exactly.
-        Status CreateDirectoriesTracked(const fs::path& path, std::vector<fs::path>& created)
+        /// Remove every non-directory entry below @p owned_dir_fd without following
+        /// symlinks. Real directories are descended into but not removed here:
+        /// directories created by this run are removed separately, and directories that
+        /// existed before the run must survive. Takes ownership of the descriptor.
+        void RemoveFilesNoFollow(const int owned_dir_fd)
         {
-            std::vector<fs::path> missing;
-            for (fs::path p = path; !p.empty(); p = p.parent_path())
+            DIR* dir = ::fdopendir(owned_dir_fd);
+            if (dir == nullptr)
             {
-                std::error_code ec;
-                if (fs::exists(p, ec))
+                ::close(owned_dir_fd);
+                return;
+            }
+            const int dir_fd = ::dirfd(dir);
+            while (const dirent* entry = ::readdir(dir))
+            {
+                if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0)
                 {
-                    break;
+                    continue;
                 }
-                missing.push_back(p);
-                if (p.parent_path() == p)
+                struct stat st{};
+                if (::fstatat(dir_fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
                 {
-                    break;
+                    continue;
+                }
+                if (S_ISDIR(st.st_mode))
+                {
+                    const int child = ::openat(dir_fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                    if (child >= 0)
+                    {
+                        // If the entry was swapped to a symlink after fstatat(), the
+                        // open fails and we leave it alone rather than follow it.
+                        RemoveFilesNoFollow(child);
+                    }
+                }
+                else
+                {
+                    ::unlinkat(dir_fd, entry->d_name, 0);
                 }
             }
-            for (auto it = missing.rbegin(); it != missing.rend(); ++it)
+            ::closedir(dir);
+        }
+
+        /// Remove every entry below @p owned_dir_fd, including real subdirectories,
+        /// without following symlinks. The directory itself is not removed. Takes
+        /// ownership of the descriptor.
+        void RemoveTreeNoFollow(const int owned_dir_fd)
+        {
+            DIR* dir = ::fdopendir(owned_dir_fd);
+            if (dir == nullptr)
             {
-                std::error_code ec;
-                if (fs::create_directory(*it, ec))
+                ::close(owned_dir_fd);
+                return;
+            }
+            const int dir_fd = ::dirfd(dir);
+            while (const dirent* entry = ::readdir(dir))
+            {
+                if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0)
                 {
-                    created.push_back(*it);
+                    continue;
                 }
-                else if (ec && !fs::is_directory(*it))
+                struct stat st{};
+                if (::fstatat(dir_fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
                 {
-                    return error_io("failed to create dir {}: {}", it->string(), ec.message());
+                    continue;
+                }
+                if (S_ISDIR(st.st_mode))
+                {
+                    const int child = ::openat(dir_fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                    if (child >= 0)
+                    {
+                        struct stat child_st{};
+                        if (::fstat(child, &child_st) == 0)
+                        {
+                            RemoveTreeNoFollow(child);
+                            // Only remove the directory if the name still refers to
+                            // the inode that was emptied; a concurrent replacement is
+                            // left alone.
+                            struct stat current{};
+                            if (::fstatat(dir_fd, entry->d_name, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+                                S_ISDIR(current.st_mode) && current.st_dev == child_st.st_dev &&
+                                current.st_ino == child_st.st_ino)
+                            {
+                                ::unlinkat(dir_fd, entry->d_name, AT_REMOVEDIR);
+                            }
+                        }
+                        else
+                        {
+                            ::close(child);
+                        }
+                    }
+                }
+                else
+                {
+                    ::unlinkat(dir_fd, entry->d_name, 0);
                 }
             }
-            return {};
+            ::closedir(dir);
+        }
+
+        /// Unlink the root created by this run, but only when the entry at @p name in
+        /// @p parent_fd still refers to the inode pinned by @p root_fd. A concurrent
+        /// rename or replacement therefore cannot redirect the rollback.
+        void RemoveRootNoFollow(const int root_fd, const int parent_fd, const std::string& name)
+        {
+            if (parent_fd < 0 || name.empty())
+            {
+                return;
+            }
+            struct stat open_st{};
+            struct stat path_st{};
+            if (::fstat(root_fd, &open_st) == 0 &&
+                ::fstatat(parent_fd, name.c_str(), &path_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                S_ISDIR(path_st.st_mode) && path_st.st_dev == open_st.st_dev && path_st.st_ino == open_st.st_ino)
+            {
+                ::unlinkat(parent_fd, name.c_str(), AT_REMOVEDIR);
+            }
+        }
+
+        /// Remove the directories created by this run (deepest first), opening their
+        /// parents without following symlinks. Best effort: an unsafe path is skipped
+        /// instead of risking a delete outside the output root.
+        void RemoveCreatedDirsNoFollow(const int root_fd, const fs::path& root,
+                                       const std::vector<fs::path>& created_dirs)
+        {
+            for (auto it = created_dirs.rbegin(); it != created_dirs.rend(); ++it)
+            {
+                auto components = SplitArchivePath(it->lexically_relative(root));
+                if (!components || components.value().empty())
+                {
+                    continue;
+                }
+                const std::string leaf = components.value().back();
+                components.value().pop_back();
+                auto parent = OpenDirectoryNoFollow(root_fd, components.value(), false, nullptr, root);
+                if (!parent)
+                {
+                    continue;
+                }
+                ::unlinkat(parent.value().Get(), leaf.c_str(), AT_REMOVEDIR);
+            }
         }
 
         /// Undo the files and directories created by a failed extraction. Only valid
         /// when the destination had no files before the run.
-        void CleanupExtraction(const fs::path& root, const std::vector<fs::path>& created_dirs, bool remove_root)
+        void CleanupExtraction(const int unpack_root_fd, const int root_parent_fd, const std::string& root_name,
+                               const fs::path& root, const std::vector<fs::path>& created_dirs, bool remove_root)
         {
-            std::error_code ec;
             if (remove_root)
             {
-                fs::remove_all(root, ec);
+                // The root was created by this run. Remove its contents through the
+                // pinned descriptor, then unlink the same inode through the pinned
+                // parent; a renamed or replaced root path cannot redirect the rollback.
+                const int tree_fd = ::fcntl(unpack_root_fd, F_DUPFD_CLOEXEC, 0);
+                if (tree_fd >= 0)
+                {
+                    RemoveTreeNoFollow(tree_fd);
+                }
+                RemoveRootNoFollow(unpack_root_fd, root_parent_fd, root_name);
                 return;
             }
             // Every file inside belongs to this attempt; remove them, then the
             // directories this run created (deepest first). Directories that existed
-            // before the run stay where they are.
-            for (fs::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec))
+            // before the run stay where they are. Both passes are relative to
+            // descriptors and never follow a symlink.
+            const int files_fd = ::fcntl(unpack_root_fd, F_DUPFD_CLOEXEC, 0);
+            if (files_fd < 0)
             {
-                if (ec)
-                {
-                    return;
-                }
-                std::error_code type_ec;
-                if (!it->is_directory(type_ec))
-                {
-                    std::error_code remove_ec;
-                    fs::remove(it->path(), remove_ec);
-                }
+                return;
             }
-            for (auto it = created_dirs.rbegin(); it != created_dirs.rend(); ++it)
-            {
-                std::error_code remove_ec;
-                fs::remove(*it, remove_ec);
-            }
+            RemoveFilesNoFollow(files_fd);
+            RemoveCreatedDirsNoFollow(unpack_root_fd, root, created_dirs);
         }
     } // namespace
 
     Status BlockStore::CreateUnpackDir()
     {
         const fs::path out_root(target_path_);
-        for (const auto& dir_map : pack_file_handle_.GetDirEntryRecords())
+        if (unpack_root_fd_ < 0)
+        {
+            return error_run_time("unpack output directory is not open");
+        }
+        // Validate every path once, then create them in lexicographic order so a
+        // parent is opened once and its descriptor is reused for every child.
+        std::vector<std::vector<std::string>> dir_paths;
+        const auto& dir_records = pack_file_handle_.GetDirEntryRecords();
+        dir_paths.reserve(dir_records.size());
+        for (const auto& dir_map : dir_records)
         {
             auto dir_name_opt = pack_file_handle_.GetDirPathByDirId(dir_map.first);
             if (!dir_name_opt)
             {
                 return error_io("cannot find dir name of id {}", dir_map.first);
             }
-            auto full_path = ResolveArchiveDirectory(out_root, fs::path(dir_name_opt.value()));
-            if (!full_path)
+            auto components = SplitArchivePath(fs::path(dir_name_opt.value()));
+            if (!components)
             {
-                return std::unexpected(full_path.error());
+                return std::unexpected(components.error());
             }
-            if (track_created_dirs_)
+            dir_paths.push_back(std::move(components.value()));
+        }
+        std::sort(dir_paths.begin(), dir_paths.end());
+
+        std::vector<UniqueFd> open_fds;
+        std::vector<std::string> opened_components;
+        std::vector<fs::path> opened_display;
+        for (const auto& path : dir_paths)
+        {
+            size_t common = 0;
+            while (common < opened_components.size() && common < path.size() &&
+                   opened_components[common] == path[common])
             {
-                if (auto status = CreateDirectoriesTracked(full_path.value(), created_dirs_); !status)
-                {
-                    return status;
-                }
+                ++common;
             }
-            else
+            open_fds.resize(common);
+            opened_components.resize(common);
+            opened_display.resize(common);
+            for (size_t i = common; i < path.size(); ++i)
             {
-                std::error_code ec;
-                if (!fs::create_directories(full_path.value(), ec) && !fs::is_directory(full_path.value(), ec))
+                const int parent_fd = open_fds.empty() ? unpack_root_fd_ : open_fds.back().Get();
+                const fs::path display = (i == 0 ? out_root : opened_display.back()) / path[i];
+                auto next = OpenDirectoryComponent(parent_fd, path[i], true, display,
+                                                   track_created_dirs_ ? &created_dirs_ : nullptr);
+                if (!next)
                 {
-                    return error_io("failed to create dir: {}", full_path.value().string());
+                    return std::unexpected(next.error());
                 }
+                open_fds.push_back(std::move(next.value()));
+                opened_components.push_back(path[i]);
+                opened_display.push_back(display);
             }
         }
         return {};
@@ -1722,8 +2067,72 @@ namespace ctar
             }
         }
 
+        // The root itself is user-supplied; everything below it comes from the
+        // archive. When it does not exist, create it with mkdirat() through a pinned
+        // parent and open that exact inode with O_NOFOLLOW, so the rollback never has
+        // to reopen the root path. An existing root may itself be reached through a
+        // symlink (for example /tmp on macOS).
+        UniqueFd root_fd;
+        UniqueFd root_parent_fd;
+        std::string root_name;
+        if (target_missing)
+        {
+            auto parts = SplitRootPath(out_root);
+            if (!parts)
+            {
+                return std::unexpected(parts.error());
+            }
+            std::error_code parent_ec;
+            fs::create_directories(parts.value().parent, parent_ec);
+            if (parent_ec)
+            {
+                return error_io("failed to create output directory parent '{}': {}",
+                                parts.value().parent.string(), parent_ec.message());
+            }
+            UniqueFd parent(::open(parts.value().parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            if (!parent.IsValid())
+            {
+                return error_io("failed to open output directory parent '{}': {}",
+                                parts.value().parent.string(), strerror(errno));
+            }
+            if (::mkdirat(parent.Get(), parts.value().name.c_str(), 0777) != 0)
+            {
+                return error_io("failed to create output directory '{}': {}", out_root.string(), strerror(errno));
+            }
+            UniqueFd created(::openat(parent.Get(), parts.value().name.c_str(),
+                                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (!created.IsValid())
+            {
+                // The empty directory was created, but it cannot be opened. Do not
+                // path-delete it: a concurrent replacement may own that name now.
+                return error_io("failed to open output directory '{}': {}", out_root.string(), strerror(errno));
+            }
+            root_fd = std::move(created);
+            root_parent_fd = std::move(parent);
+            root_name = parts.value().name;
+        }
+        else
+        {
+            auto root_fd_status = OpenOutputRoot(out_root);
+            if (!root_fd_status)
+            {
+                return std::unexpected(root_fd_status.error());
+            }
+            root_fd = std::move(root_fd_status.value());
+        }
+        unpack_root_fd_ = root_fd.Get();
+        // Clear the member before the local descriptor is closed on every exit path.
+        struct ResetUnpackRootFd
+        {
+            int* slot;
+            ~ResetUnpackRootFd() { *slot = -1; }
+        } reset_unpack_root_fd{&unpack_root_fd_};
+
         created_dirs_.clear();
         track_created_dirs_ = !target_missing;
+        // Only a non-empty destination accepted through --force may be overwritten;
+        // every other file open uses O_EXCL.
+        overwrite_existing_files_ = force && target_had_files;
         target_path_ = output_dir;
         status = CreateUnpackDir();
         if (status)
@@ -1734,7 +2143,8 @@ namespace ctar
         {
             // The destination had no files before this run, so everything inside it is
             // ours: remove it and leave the destination the way we found it.
-            CleanupExtraction(out_root, created_dirs_, target_missing);
+            CleanupExtraction(root_fd.Get(), root_parent_fd.Get(), root_name, out_root, created_dirs_,
+                              target_missing);
         }
         return status;
     }
