@@ -243,6 +243,33 @@ namespace ctar::test
         fs::remove_all(dir);
     }
 
+    TEST_F(PosixFileHandleTest, WriteAtExclusiveReportsExistingPath)
+    {
+        const fs::path dir = "tmp_file_handle_at_existing_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path file = dir / "file.txt";
+        std::ofstream(file) << "old";
+
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+        auto w = ctar::NewPosixWriteFileAt(dir_fd, "file.txt", file.string(), false);
+        EXPECT_FALSE(w);
+        if (!w)
+        {
+            EXPECT_NE(w.error().message().find("already exists"), std::string::npos) << w.error().message();
+        }
+        ASSERT_EQ(::close(dir_fd), 0);
+
+        auto reader = ctar::NewPosixReadFile(file.string());
+        ASSERT_TRUE(reader);
+        char buffer[8]{};
+        auto read_size = reader.value()->Read(sizeof(buffer), buffer);
+        ASSERT_TRUE(read_size);
+        EXPECT_EQ(std::string_view(buffer, read_size.value()), "old");
+        fs::remove_all(dir);
+    }
+
     TEST_F(PosixFileHandleTest, WriteAtRejectsFifoWhenOverwriting)
     {
         const fs::path dir = "tmp_file_handle_at_fifo_test";

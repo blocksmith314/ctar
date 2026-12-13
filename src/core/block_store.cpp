@@ -326,6 +326,18 @@ namespace ctar
         return dir.value() / name;
     }
 
+    Status RecordInodeIdentity(std::map<InodeIdentity, std::string>& identities, const InodeIdentity identity,
+                               const std::string& display_path)
+    {
+        auto [iterator, inserted] = identities.try_emplace(identity, display_path);
+        if (!inserted && iterator->second != display_path)
+        {
+            return error_io("output path '{}' collides with '{}' on this filesystem", display_path,
+                            iterator->second);
+        }
+        return {};
+    }
+
     Status BlockStore::Scan(const std::string& root_path, bool recursive, bool filter_junk)
     {
         return pack_file_handle_.ScanDirectory(root_path, recursive, filter_junk);
@@ -799,12 +811,36 @@ namespace ctar
                                         output_file_name);
             }
 
-            auto w_file_status = NewPosixWriteFileAt(dir_fd, file_name, output_file_name, overwrite_existing_files_);
+            FileIdentity file_identity;
+            auto w_file_status =
+                NewPosixWriteFileAt(dir_fd, file_name, output_file_name, overwrite_existing_files_,
+                                    overwrite_existing_files_ ? &file_identity : nullptr);
             if (!w_file_status)
             {
                 return std::unexpected(w_file_status.error());
             }
             auto& w_file = w_file_status.value();
+            if (overwrite_existing_files_)
+            {
+                // Two archive paths can resolve to the same file on a case-insensitive
+                // or normalization-insensitive filesystem. Check the opened inode
+                // before truncating or writing anything.
+                std::lock_guard<std::mutex> identity_lock(unpack_file_identity_mutex_);
+                if (auto identity_status =
+                        RecordInodeIdentity(unpack_file_identities_, {file_identity.device, file_identity.inode},
+                                            output_file_name);
+                    !identity_status)
+                {
+                    return identity_status;
+                }
+            }
+            if (overwrite_existing_files_)
+            {
+                if (Status truncate_status = w_file->TruncFile(0); !truncate_status)
+                {
+                    return truncate_status;
+                }
+            }
             Status write_status = w_file->Write(block_meta.file_orig_sizes[i], decompress_buffer.Data());
             if (!write_status)
             {
@@ -1590,6 +1626,7 @@ namespace ctar
         std::vector<UniqueFd> open_fds;
         std::vector<std::string> opened_components;
         std::vector<fs::path> opened_display;
+        std::map<InodeIdentity, std::string> directory_identities;
         for (const auto& path : dir_paths)
         {
             size_t common = 0;
@@ -1614,6 +1651,24 @@ namespace ctar
                 open_fds.push_back(std::move(next.value()));
                 opened_components.push_back(path[i]);
                 opened_display.push_back(display);
+            }
+            // Two archive directory paths that resolve to the same directory object
+            // (case-insensitive or normalization-insensitive filesystem) would merge
+            // their contents; detect the alias before any file is extracted.
+            const int final_dir_fd = open_fds.empty() ? unpack_root_fd_ : open_fds.back().Get();
+            const fs::path& display_path = opened_display.empty() ? out_root : opened_display.back();
+            struct stat directory_stat{};
+            if (::fstat(final_dir_fd, &directory_stat) != 0)
+            {
+                return error_io("failed to stat output directory '{}': {}", display_path.string(), strerror(errno));
+            }
+            if (auto status = RecordInodeIdentity(directory_identities,
+                                                  {static_cast<uint64_t>(directory_stat.st_dev),
+                                                   static_cast<uint64_t>(directory_stat.st_ino)},
+                                                  display_path.string());
+                !status)
+            {
+                return status;
             }
         }
         return {};
@@ -2164,6 +2219,7 @@ namespace ctar
         // start a fresh aggregate budget before submitting unpack tasks.
         pack_cancelled_.store(false, std::memory_order_relaxed);
         unpack_budget_.Reset(max_unpack_memory_bytes_);
+        unpack_file_identities_.clear();
         created_dirs_.clear();
         track_created_dirs_ = !target_missing;
         // Only a non-empty destination accepted through --force may be overwritten;

@@ -512,7 +512,8 @@ namespace ctar
     }
 
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileAt(const int dir_fd, const std::string& name,
-                                                                 const std::string& display_name, const bool overwrite)
+                                                                 const std::string& display_name, const bool overwrite,
+                                                                 FileIdentity* file_identity)
     {
         if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos ||
             name.find('\0') != std::string::npos)
@@ -541,6 +542,11 @@ namespace ctar
         if (fd < 0)
         {
             const int open_errno = errno;
+            if (open_errno == EEXIST && !overwrite)
+            {
+                return error_io("output path '{}' already exists (possibly a case-insensitive collision)",
+                                display_name);
+            }
             if (open_errno == ELOOP)
             {
                 return error_io("refusing to follow symlink while creating {}", display_name);
@@ -548,22 +554,36 @@ namespace ctar
             return error_io("fail to create or open file {}: {}", display_name, strerror(open_errno));
         }
         FdGuard guard(fd);
+        struct stat file_stat{};
+        bool file_stat_ready = false;
         if (overwrite)
         {
-            struct stat st{};
-            if (::fstat(fd, &st) != 0)
+            if (::fstat(fd, &file_stat) != 0)
             {
                 const int stat_errno = errno;
                 return error_io("fail to stat {}: {}", display_name, strerror(stat_errno));
             }
-            if (!S_ISREG(st.st_mode))
+            file_stat_ready = true;
+            if (!S_ISREG(file_stat.st_mode))
             {
                 return error_io("refusing to overwrite non-regular file {}", display_name);
             }
-            if (::ftruncate(fd, 0) != 0)
+            // When the caller needs the identity, truncation is deferred until the
+            // identity has been checked against the paths already written.
+            if (file_identity == nullptr && ::ftruncate(fd, 0) != 0)
             {
                 return error_io("fail to truncate {}: {}", display_name, strerror(errno));
             }
+        }
+        if (file_identity != nullptr)
+        {
+            if (!file_stat_ready && ::fstat(fd, &file_stat) != 0)
+            {
+                const int stat_errno = errno;
+                return error_io("fail to stat {}: {}", display_name, strerror(stat_errno));
+            }
+            file_identity->device = static_cast<uint64_t>(file_stat.st_dev);
+            file_identity->inode = static_cast<uint64_t>(file_stat.st_ino);
         }
         auto ptr = std::make_unique<PosixWriteFile>(display_name, std::move(guard));
         return {std::move(ptr)};
