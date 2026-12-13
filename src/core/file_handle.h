@@ -78,8 +78,8 @@ namespace ctar
     /// @param display_name full path used in diagnostics
     /// @param overwrite open an existing regular file; otherwise fail if it exists
     /// @param file_identity when non-null, receives the opened file's device and inode.
-    ///        The file is not truncated in that case: validate the identity, then call
-    ///        TruncFile(0) before writing.
+    ///        The file is not truncated in that case; the caller can close the probe
+    ///        after checking the identity, or truncate before writing.
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileAt(int dir_fd, const std::string& name,
                                                                   const std::string& display_name, bool overwrite,
                                                                   FileIdentity* file_identity = nullptr);

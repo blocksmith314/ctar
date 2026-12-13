@@ -250,10 +250,6 @@ namespace ctar
         // Unpack opens with overwrite enabled then; otherwise it uses O_EXCL, so a
         // concurrently created entry is never replaced.
         bool overwrite_existing_files_ = false;
-        // Files opened by the current --force unpack, keyed by (device, inode), to
-        // detect two archive paths that resolve to the same output object.
-        std::mutex unpack_file_identity_mutex_;
-        std::map<InodeIdentity, std::string> unpack_file_identities_;
         CompressionConfig compression_config_;
         unsigned thread_cnt_ = 1;
         // Per-file decompression budget for unpack; 0 means unlimited.
@@ -271,6 +267,10 @@ namespace ctar
         Status PackTask(DataBlockMeta& block_meta);
 
         Status UnPackTask(const DataBlockMeta& block_meta);
+
+        /// @brief Open every output file without truncating and reject archive paths
+        /// that resolve to the same destination inode. Used before --force writes.
+        Status CheckOutputFileIdentityCollisions();
 
         /// @param write_file exclusively opened output; owned by the caller and
         ///        outlives the writer thread. The writer must not reopen by path.

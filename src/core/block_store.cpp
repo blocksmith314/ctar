@@ -811,36 +811,12 @@ namespace ctar
                                         output_file_name);
             }
 
-            FileIdentity file_identity;
-            auto w_file_status =
-                NewPosixWriteFileAt(dir_fd, file_name, output_file_name, overwrite_existing_files_,
-                                    overwrite_existing_files_ ? &file_identity : nullptr);
+            auto w_file_status = NewPosixWriteFileAt(dir_fd, file_name, output_file_name, overwrite_existing_files_);
             if (!w_file_status)
             {
                 return std::unexpected(w_file_status.error());
             }
             auto& w_file = w_file_status.value();
-            if (overwrite_existing_files_)
-            {
-                // Two archive paths can resolve to the same file on a case-insensitive
-                // or normalization-insensitive filesystem. Check the opened inode
-                // before truncating or writing anything.
-                std::lock_guard<std::mutex> identity_lock(unpack_file_identity_mutex_);
-                if (auto identity_status =
-                        RecordInodeIdentity(unpack_file_identities_, {file_identity.device, file_identity.inode},
-                                            output_file_name);
-                    !identity_status)
-                {
-                    return identity_status;
-                }
-            }
-            if (overwrite_existing_files_)
-            {
-                if (Status truncate_status = w_file->TruncFile(0); !truncate_status)
-                {
-                    return truncate_status;
-                }
-            }
             Status write_status = w_file->Write(block_meta.file_orig_sizes[i], decompress_buffer.Data());
             if (!write_status)
             {
@@ -1674,6 +1650,64 @@ namespace ctar
         return {};
     }
 
+    Status BlockStore::CheckOutputFileIdentityCollisions()
+    {
+        const fs::path out_root(target_path_);
+        if (unpack_root_fd_ < 0)
+        {
+            return error_run_time("unpack output directory is not open");
+        }
+        std::map<InodeIdentity, std::string> file_identities;
+        for (const DataBlockMeta& block_meta : data_block_metas_)
+        {
+            const fs::path archive_dir(std::string(block_meta.dir_stats.dir_path));
+            auto archive_components = SplitArchivePath(archive_dir);
+            if (!archive_components)
+            {
+                return std::unexpected(archive_components.error());
+            }
+            fs::path display_dir = out_root;
+            for (const std::string& component : archive_components.value())
+            {
+                display_dir /= component;
+            }
+            const std::string display_dir_str = display_dir.string();
+            auto dir_fd_status =
+                OpenDirectoryNoFollow(unpack_root_fd_, archive_components.value(), false, nullptr, out_root);
+            if (!dir_fd_status)
+            {
+                return std::unexpected(dir_fd_status.error());
+            }
+            const int dir_fd = dir_fd_status.value().Get();
+            for (const entry_id_t file_id : block_meta.file_ids)
+            {
+                auto file_name_status = pack_file_handle_.GetFileNameByFileId(file_id);
+                if (!file_name_status)
+                {
+                    return error_not_found("failed to find file name in block_{}", block_meta.block_id);
+                }
+                const std::string file_name(file_name_status.value());
+                const std::string display_path = display_dir_str + "/" + file_name;
+                FileIdentity file_identity;
+                auto w_file_status = NewPosixWriteFileAt(dir_fd, file_name, display_path, true, &file_identity);
+                if (!w_file_status)
+                {
+                    return std::unexpected(w_file_status.error());
+                }
+                // Close without truncating; the write phase truncates only after every
+                // archive file identity has been checked.
+                w_file_status.value().reset();
+                if (auto status =
+                        RecordInodeIdentity(file_identities, {file_identity.device, file_identity.inode}, display_path);
+                    !status)
+                {
+                    return status;
+                }
+            }
+        }
+        return {};
+    }
+
     Status BlockStore::ReadPackHeaderOnly(const std::string& pack_file_path)
     {
         packed_file_ = pack_file_path;
@@ -2219,7 +2253,6 @@ namespace ctar
         // start a fresh aggregate budget before submitting unpack tasks.
         pack_cancelled_.store(false, std::memory_order_relaxed);
         unpack_budget_.Reset(max_unpack_memory_bytes_);
-        unpack_file_identities_.clear();
         created_dirs_.clear();
         track_created_dirs_ = !target_missing;
         // Only a non-empty destination accepted through --force may be overwritten;
@@ -2227,6 +2260,11 @@ namespace ctar
         overwrite_existing_files_ = force && target_had_files;
         target_path_ = output_dir;
         status = CreateUnpackDir();
+        if (status && overwrite_existing_files_)
+        {
+            // Validate every output file identity before the first truncate/write.
+            status = CheckOutputFileIdentityCollisions();
+        }
         if (status)
         {
             status = SubmitAndAwaitTasks(TaskOperation::Extract);

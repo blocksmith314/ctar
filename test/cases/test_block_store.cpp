@@ -1637,6 +1637,9 @@ namespace ctar
         {
             EXPECT_NE(status.error().message().find("collides"), std::string::npos) << status.error().message();
         }
+        // The preflight must reject the collision before truncating or writing either
+        // path, so the pre-existing hard-linked content is unchanged.
+        EXPECT_EQ(ReadWholeFile(common_file.string()), "old");
         fixture.Cleanup();
     }
 
