@@ -8,12 +8,14 @@
 #include <deque>
 #include <expected>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "file_format.h"
@@ -25,6 +27,9 @@ namespace ctar
 {
     namespace fs = std::filesystem;
     using entry_id_t = uint64_t;
+    /// (st_dev, st_ino) of an output object; two archive paths resolving to the same
+    /// identity would write the same file or directory during extraction.
+    using InodeIdentity = std::pair<uint64_t, uint64_t>;
 
     class WriteFile;
 
@@ -74,6 +79,11 @@ namespace ctar
     /// @return resolved path, or error_corruption when the entry escapes @p root
     ResultStatus<fs::path> ResolveArchiveFile(const fs::path& root, const fs::path& stored_dir,
                                               std::string_view file_name);
+
+    /// @brief Record @p display_path under @p identity.
+    /// @return error_io when a different path is already recorded for the same inode
+    Status RecordInodeIdentity(std::map<InodeIdentity, std::string>& identities, InodeIdentity identity,
+                               const std::string& display_path);
 
     class BlockStore
     {
@@ -237,7 +247,7 @@ namespace ctar
         // root path is renamed or replaced while extraction is running.
         int unpack_root_fd_ = -1;
         // True when --force may overwrite files that existed before this run.
-        // Unpack opens with O_TRUNC only then; otherwise it uses O_EXCL, so a
+        // Unpack opens with overwrite enabled then; otherwise it uses O_EXCL, so a
         // concurrently created entry is never replaced.
         bool overwrite_existing_files_ = false;
         CompressionConfig compression_config_;
@@ -257,6 +267,10 @@ namespace ctar
         Status PackTask(DataBlockMeta& block_meta);
 
         Status UnPackTask(const DataBlockMeta& block_meta);
+
+        /// @brief Open every output file without truncating and reject archive paths
+        /// that resolve to the same destination inode. Used before --force writes.
+        Status CheckOutputFileIdentityCollisions();
 
         /// @param write_file exclusively opened output; owned by the caller and
         ///        outlives the writer thread. The writer must not reopen by path.

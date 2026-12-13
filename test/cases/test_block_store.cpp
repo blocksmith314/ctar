@@ -347,6 +347,22 @@ namespace ctar
         EXPECT_EQ(file.value(), fs::path("/tmp/out/a/x.txt"));
     }
 
+    TEST(InodeIdentity, DetectsDifferentPathForSameInode)
+    {
+        std::map<InodeIdentity, std::string> identities;
+        EXPECT_TRUE(RecordInodeIdentity(identities, {1, 2}, "a"));
+        EXPECT_TRUE(RecordInodeIdentity(identities, {1, 2}, "a"));
+
+        auto collision = RecordInodeIdentity(identities, {1, 2}, "A");
+        EXPECT_FALSE(collision);
+        if (!collision)
+        {
+            EXPECT_NE(collision.error().message().find("collides"), std::string::npos)
+                << collision.error().message();
+        }
+        EXPECT_TRUE(RecordInodeIdentity(identities, {1, 3}, "A"));
+    }
+
     TEST(BlockStoreHash, FileHashMatchesInlineHash)
     {
         const fs::path file = "hash_file_test.bin";
@@ -1597,6 +1613,33 @@ namespace ctar
         }
         EXPECT_EQ(ReadWholeFile((fixture.out_dir / fixture.source_dir / "top.txt").string()), "top");
         EXPECT_EQ(ReadWholeFile((fixture.out_dir / fixture.source_dir / "sub" / "f.txt").string()), "hello");
+        fixture.Cleanup();
+    }
+
+    TEST(UnpackIdentity, DetectsHardLinkedOutputPaths)
+    {
+        UnpackSymlinkFixture fixture;
+        fixture.Create();
+        fs::create_directories(fixture.OutSourceDir() / "sub");
+
+        const fs::path common_file = fixture.root / "common.txt";
+        std::ofstream(common_file) << "old";
+        std::error_code link_ec;
+        fs::create_hard_link(common_file, fixture.OutSourceDir() / "top.txt", link_ec);
+        ASSERT_FALSE(link_ec) << link_ec.message();
+        fs::create_hard_link(common_file, fixture.OutSourceDir() / "sub" / "f.txt", link_ec);
+        ASSERT_FALSE(link_ec) << link_ec.message();
+
+        BlockStore store;
+        const Status status = store.UnPackPipeline(fixture.archive.string(), fixture.out_dir.string(), true);
+        EXPECT_FALSE(status);
+        if (!status)
+        {
+            EXPECT_NE(status.error().message().find("collides"), std::string::npos) << status.error().message();
+        }
+        // The preflight must reject the collision before truncating or writing either
+        // path, so the pre-existing hard-linked content is unchanged.
+        EXPECT_EQ(ReadWholeFile(common_file.string()), "old");
         fixture.Cleanup();
     }
 

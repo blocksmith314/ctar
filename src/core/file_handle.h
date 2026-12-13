@@ -61,6 +61,13 @@ namespace ctar
         virtual Status Preallocate(size_t target_file_size) = 0;
     };
 
+    /// @brief Identity of an opened file on its filesystem.
+    struct FileIdentity
+    {
+        uint64_t device = 0;
+        uint64_t inode = 0;
+    };
+
     ResultStatus<std::unique_ptr<ReadFile>> NewPosixReadFile(const std::string& file_name);
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFile(const std::string& file_name, bool truncate = false);
     /// @brief Create a new file exclusively (O_CREAT | O_EXCL); fails if it exists.
@@ -69,9 +76,13 @@ namespace ctar
     /// @param dir_fd directory handle the caller already opened; @p name is one component
     /// @param name single path component (no separators, not "." or "..")
     /// @param display_name full path used in diagnostics
-    /// @param overwrite truncate an existing regular file; otherwise fail if it exists
+    /// @param overwrite open an existing regular file; otherwise fail if it exists
+    /// @param file_identity when non-null, receives the opened file's device and inode.
+    ///        The file is not truncated in that case; the caller can close the probe
+    ///        after checking the identity, or truncate before writing.
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileAt(int dir_fd, const std::string& name,
-                                                                  const std::string& display_name, bool overwrite);
+                                                                  const std::string& display_name, bool overwrite,
+                                                                  FileIdentity* file_identity = nullptr);
 
     // Bounds for a single read/write syscall. The kernel limits how much one call may
     // carry, and the two platforms react differently when the request is too large:

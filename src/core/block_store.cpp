@@ -326,6 +326,18 @@ namespace ctar
         return dir.value() / name;
     }
 
+    Status RecordInodeIdentity(std::map<InodeIdentity, std::string>& identities, const InodeIdentity identity,
+                               const std::string& display_path)
+    {
+        auto [iterator, inserted] = identities.try_emplace(identity, display_path);
+        if (!inserted && iterator->second != display_path)
+        {
+            return error_io("output path '{}' collides with '{}' on this filesystem", display_path,
+                            iterator->second);
+        }
+        return {};
+    }
+
     Status BlockStore::Scan(const std::string& root_path, bool recursive, bool filter_junk)
     {
         return pack_file_handle_.ScanDirectory(root_path, recursive, filter_junk);
@@ -1590,6 +1602,7 @@ namespace ctar
         std::vector<UniqueFd> open_fds;
         std::vector<std::string> opened_components;
         std::vector<fs::path> opened_display;
+        std::map<InodeIdentity, std::string> directory_identities;
         for (const auto& path : dir_paths)
         {
             size_t common = 0;
@@ -1614,6 +1627,82 @@ namespace ctar
                 open_fds.push_back(std::move(next.value()));
                 opened_components.push_back(path[i]);
                 opened_display.push_back(display);
+            }
+            // Two archive directory paths that resolve to the same directory object
+            // (case-insensitive or normalization-insensitive filesystem) would merge
+            // their contents; detect the alias before any file is extracted.
+            const int final_dir_fd = open_fds.empty() ? unpack_root_fd_ : open_fds.back().Get();
+            const fs::path& display_path = opened_display.empty() ? out_root : opened_display.back();
+            struct stat directory_stat{};
+            if (::fstat(final_dir_fd, &directory_stat) != 0)
+            {
+                return error_io("failed to stat output directory '{}': {}", display_path.string(), strerror(errno));
+            }
+            if (auto status = RecordInodeIdentity(directory_identities,
+                                                  {static_cast<uint64_t>(directory_stat.st_dev),
+                                                   static_cast<uint64_t>(directory_stat.st_ino)},
+                                                  display_path.string());
+                !status)
+            {
+                return status;
+            }
+        }
+        return {};
+    }
+
+    Status BlockStore::CheckOutputFileIdentityCollisions()
+    {
+        const fs::path out_root(target_path_);
+        if (unpack_root_fd_ < 0)
+        {
+            return error_run_time("unpack output directory is not open");
+        }
+        std::map<InodeIdentity, std::string> file_identities;
+        for (const DataBlockMeta& block_meta : data_block_metas_)
+        {
+            const fs::path archive_dir(std::string(block_meta.dir_stats.dir_path));
+            auto archive_components = SplitArchivePath(archive_dir);
+            if (!archive_components)
+            {
+                return std::unexpected(archive_components.error());
+            }
+            fs::path display_dir = out_root;
+            for (const std::string& component : archive_components.value())
+            {
+                display_dir /= component;
+            }
+            const std::string display_dir_str = display_dir.string();
+            auto dir_fd_status =
+                OpenDirectoryNoFollow(unpack_root_fd_, archive_components.value(), false, nullptr, out_root);
+            if (!dir_fd_status)
+            {
+                return std::unexpected(dir_fd_status.error());
+            }
+            const int dir_fd = dir_fd_status.value().Get();
+            for (const entry_id_t file_id : block_meta.file_ids)
+            {
+                auto file_name_status = pack_file_handle_.GetFileNameByFileId(file_id);
+                if (!file_name_status)
+                {
+                    return error_not_found("failed to find file name in block_{}", block_meta.block_id);
+                }
+                const std::string file_name(file_name_status.value());
+                const std::string display_path = display_dir_str + "/" + file_name;
+                FileIdentity file_identity;
+                auto w_file_status = NewPosixWriteFileAt(dir_fd, file_name, display_path, true, &file_identity);
+                if (!w_file_status)
+                {
+                    return std::unexpected(w_file_status.error());
+                }
+                // Close without truncating; the write phase truncates only after every
+                // archive file identity has been checked.
+                w_file_status.value().reset();
+                if (auto status =
+                        RecordInodeIdentity(file_identities, {file_identity.device, file_identity.inode}, display_path);
+                    !status)
+                {
+                    return status;
+                }
             }
         }
         return {};
@@ -2171,6 +2260,11 @@ namespace ctar
         overwrite_existing_files_ = force && target_had_files;
         target_path_ = output_dir;
         status = CreateUnpackDir();
+        if (status && overwrite_existing_files_)
+        {
+            // Validate every output file identity before the first truncate/write.
+            status = CheckOutputFileIdentityCollisions();
+        }
         if (status)
         {
             status = SubmitAndAwaitTasks(TaskOperation::Extract);

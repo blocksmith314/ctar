@@ -27,6 +27,9 @@ Run `ctar --help` for the rest.
   path whose directory or file component is a symlink fails instead of writing through it. `--force`
   overwrites existing regular files only. The output directory path itself is supplied by the user
   and may be reached through a symlink (for example `/tmp` on macOS).
+- On case-insensitive or normalization-insensitive filesystems, `unpack` detects when two archive
+  entries resolve to the same output object (same device and inode) and fails instead of merging
+  them. This also covers Unicode case and normalization aliases.
 - Packing a tree that contains no regular files fails with a non-zero exit status and leaves the
   destination untouched: no archive is created, and an existing archive is not modified.
 
