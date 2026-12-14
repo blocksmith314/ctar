@@ -270,6 +270,42 @@ namespace ctar::test
         fs::remove_all(dir);
     }
 
+    TEST_F(PosixFileHandleTest, WriteAtReportsCreatedNewAndLeavesExistingContent)
+    {
+        const fs::path dir = "tmp_file_handle_at_created_new_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path file = dir / "probe.txt";
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+
+        ctar::FileIdentity identity;
+        bool created_new = false;
+        {
+            auto w = ctar::NewPosixWriteFileAt(dir_fd, "probe.txt", file.string(), true, &identity, &created_new);
+            ASSERT_TRUE(w) << w.error().message();
+            EXPECT_TRUE(created_new);
+        }
+        {
+            std::ofstream output(file);
+            output << "keep";
+        }
+        {
+            auto w = ctar::NewPosixWriteFileAt(dir_fd, "probe.txt", file.string(), true, &identity, &created_new);
+            ASSERT_TRUE(w) << w.error().message();
+            EXPECT_FALSE(created_new);
+        }
+
+        auto reader = ctar::NewPosixReadFile(file.string());
+        ASSERT_TRUE(reader);
+        char buffer[8]{};
+        auto read_size = reader.value()->Read(sizeof(buffer), buffer);
+        ASSERT_TRUE(read_size);
+        EXPECT_EQ(std::string_view(buffer, read_size.value()), "keep");
+        ASSERT_EQ(::close(dir_fd), 0);
+        fs::remove_all(dir);
+    }
+
     TEST_F(PosixFileHandleTest, WriteAtRejectsFifoWhenOverwriting)
     {
         const fs::path dir = "tmp_file_handle_at_fifo_test";

@@ -1392,6 +1392,32 @@ namespace ctar
 
             void Cleanup() const { fs::remove_all(root); }
         };
+
+        struct PreflightCleanupFixture
+        {
+            fs::path root{"preflight_cleanup_test"};
+            fs::path source_dir{root / "source"};
+            fs::path archive{root / "source.ctar"};
+            fs::path out_dir{root / "out"};
+            fs::path common_file{root / "common.txt"};
+
+            void Create()
+            {
+                fs::remove_all(root);
+                fs::create_directories(source_dir);
+                std::ofstream(source_dir / "a_extra.txt") << "extra";
+                std::ofstream(source_dir / "middle.txt") << "middle";
+                std::ofstream(source_dir / "z_collide.txt") << "collide";
+                BlockStore store;
+                ASSERT_TRUE(store.Scan(source_dir.string()));
+                ASSERT_TRUE(store.PackPipeline(archive.string()));
+                std::ofstream(common_file) << "old";
+            }
+
+            [[nodiscard]] fs::path OutSourceDir() const { return out_dir / source_dir; }
+
+            void Cleanup() const { fs::remove_all(root); }
+        };
     } // namespace
 
     TEST(UnpackPolicy, RefusesNonEmptyOutputWithoutForce)
@@ -1640,6 +1666,32 @@ namespace ctar
         // The preflight must reject the collision before truncating or writing either
         // path, so the pre-existing hard-linked content is unchanged.
         EXPECT_EQ(ReadWholeFile(common_file.string()), "old");
+        fixture.Cleanup();
+    }
+
+    TEST(UnpackIdentity, CleansFilesCreatedByPreflightOnFailure)
+    {
+        PreflightCleanupFixture fixture;
+        fixture.Create();
+        fs::create_directories(fixture.OutSourceDir());
+
+        std::error_code link_ec;
+        fs::create_hard_link(fixture.common_file, fixture.OutSourceDir() / "middle.txt", link_ec);
+        ASSERT_FALSE(link_ec) << link_ec.message();
+        fs::create_hard_link(fixture.common_file, fixture.OutSourceDir() / "z_collide.txt", link_ec);
+        ASSERT_FALSE(link_ec) << link_ec.message();
+
+        BlockStore store;
+        const Status status = store.UnPackPipeline(fixture.archive.string(), fixture.out_dir.string(), true);
+        EXPECT_FALSE(status);
+        if (!status)
+        {
+            EXPECT_NE(status.error().message().find("collides"), std::string::npos) << status.error().message();
+        }
+        EXPECT_EQ(ReadWholeFile(fixture.common_file.string()), "old");
+        // a_extra.txt was missing before the run; the failed preflight created it and
+        // must remove it again.
+        EXPECT_FALSE(fs::exists(fixture.OutSourceDir() / "a_extra.txt"));
         fixture.Cleanup();
     }
 
