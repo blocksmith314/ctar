@@ -7,6 +7,7 @@
 
 #include "api/ctar.h"
 #include "src/cli/arg_parser.h"
+#include "src/utils/coding.h"
 #include "src/utils/tools.h"
 
 
@@ -26,7 +27,7 @@ COMMANDS
 
     tree <path>
         Print the directory tree of a local folder or an archive.
-        <path> may be either one; it is auto-detected.
+        <path> may be either one; it is auto-detected by content.
 
     ls [options] <archive> [inner-dir]
         List file metadata stored in an archive.
@@ -157,6 +158,25 @@ namespace ctar::cli
 
     namespace
     {
+        /// True when @p path is a regular file whose first four bytes are the ctar
+        /// magic number. Used to tell an archive from a directory without relying on
+        /// the file suffix.
+        bool HasCtarMagic(const std::filesystem::path& path)
+        {
+            std::ifstream input(path, std::ios::binary);
+            if (!input)
+            {
+                return false;
+            }
+            char magic_bytes[sizeof(uint32_t)]{};
+            input.read(magic_bytes, static_cast<std::streamsize>(sizeof(magic_bytes)));
+            if (input.gcount() != static_cast<std::streamsize>(sizeof(magic_bytes)))
+            {
+                return false;
+            }
+            return DecodeFixed32(magic_bytes) == kMagicNumber;
+        }
+
         // Parse a byte size with the same 1024-based suffixes as HumanReadableBytes:
         // 123, 123B, 123K, 123KB, 123KiB, ... 0 means "no limit" to callers.
         bool ParseSize(std::string_view text, uint64_t& out)
@@ -472,10 +492,6 @@ namespace ctar::cli
                     return error_invalid_arg("missing arguments, expected archive file");
                 }
                 opt.pack_file_path = argv[pos];
-                if (!opt.pack_file_path.ends_with(PackFileSuffix))
-                {
-                    return error_invalid_arg("archive file must end with {}", PackFileSuffix);
-                }
                 return {};
             }
         case CommandType::PACK:
@@ -555,17 +571,15 @@ namespace ctar::cli
                 }
                 else if (remain_argc == 1)
                 {
-                    auto temp = TrimTrailingSlash(argv[pos]);
-                    temp.ends_with(PackFileSuffix) ? opt.pack_file_path = temp : opt.specified_path = temp;
+                    // Decide between a local directory and an archive at run time by
+                    // inspecting the path, not by its suffix.
+                    opt.specified_path = TrimTrailingSlash(argv[pos]);
+                    opt.tree_auto_detect = true;
                 }
                 else if (remain_argc == 2)
                 {
                     opt.pack_file_path = argv[pos++];
                     opt.specified_path = TrimTrailingSlash(argv[pos]);
-                    if (!opt.pack_file_path.ends_with(PackFileSuffix))
-                    {
-                        return error_invalid_arg("archive file must end with {}", PackFileSuffix);
-                    }
                 }
                 else
                 {
@@ -610,19 +624,11 @@ namespace ctar::cli
                 else if (remain_argc == 1)
                 {
                     opt.pack_file_path = argv[pos];
-                    if (!opt.pack_file_path.ends_with(PackFileSuffix))
-                    {
-                        return error_invalid_arg("archive file must end with {}", PackFileSuffix);
-                    }
                 }
                 else if (remain_argc == 2)
                 {
                     opt.pack_file_path = argv[pos++];
                     opt.specified_path = TrimTrailingSlash(argv[pos]);
-                    if (!opt.pack_file_path.ends_with(PackFileSuffix))
-                    {
-                        return error_invalid_arg("archive file must end with {}", PackFileSuffix);
-                    }
                 }
                 else
                 {
@@ -674,19 +680,11 @@ namespace ctar::cli
                 if (remain_argc == 1)
                 {
                     opt.pack_file_path = argv[pos];
-                    if (!opt.pack_file_path.ends_with(PackFileSuffix))
-                    {
-                        return error_invalid_arg("archive file must end with {}", PackFileSuffix);
-                    }
                 }
                 else if (remain_argc == 2)
                 {
                     opt.pack_file_path = argv[pos++];
                     opt.specified_path = TrimTrailingSlash(argv[pos]);
-                    if (!opt.pack_file_path.ends_with(PackFileSuffix))
-                    {
-                        return error_invalid_arg("archive file must end with {}", PackFileSuffix);
-                    }
                 }
                 else
                 {
@@ -885,29 +883,54 @@ namespace ctar::cli
             break;
         case CommandType::TREE:
             {
-                Status status;
-                if (opt.pack_file_path.empty())
+                std::string local_path = opt.specified_path;
+                std::string archive_path = opt.pack_file_path;
+                if (opt.tree_auto_detect)
                 {
-                    status = store.Scan(opt.specified_path, opt.recursive);
+                    const std::filesystem::path candidate(local_path);
+                    std::error_code status_ec;
+                    const std::filesystem::file_status candidate_status = std::filesystem::status(candidate, status_ec);
+                    if (status_ec)
+                    {
+                        return error_run_time("failed to inspect '{}': {}", local_path, status_ec.message());
+                    }
+                    if (std::filesystem::is_directory(candidate_status))
+                    {
+                        // Local directory: keep local_path as the directory to scan.
+                    }
+                    else if (std::filesystem::is_regular_file(candidate_status) && HasCtarMagic(candidate))
+                    {
+                        archive_path = local_path;
+                        local_path.clear();
+                    }
+                    else
+                    {
+                        return error_run_time("path '{}' is neither a directory nor a ctar archive", local_path);
+                    }
+                }
+                Status status;
+                if (archive_path.empty())
+                {
+                    status = store.Scan(local_path, opt.recursive);
                     if (!status)
                     {
-                        return error_run_time("failed to scan directory '{}': {}", opt.specified_path,
+                        return error_run_time("failed to scan directory '{}': {}", local_path,
                                               status.error().message());
                     }
                 }
                 else
                 {
-                    status = store.RestoreBlocksFromPack(opt.pack_file_path, 0); // metadata-only: no decompression buffer
+                    status = store.RestoreBlocksFromPack(archive_path, 0); // metadata-only: no decompression buffer
                     if (!status)
                     {
-                        return error_run_time("failed to load archive '{}': {}", opt.pack_file_path,
+                        return error_run_time("failed to load archive '{}': {}", archive_path,
                                               status.error().message());
                     }
                 }
-                status = store.RenderDirectoryTree(opt.specified_path, true);
+                status = store.RenderDirectoryTree(local_path, true);
                 if (!status)
                 {
-                    return error_run_time("failed to print tree of target path '{}': {}", opt.specified_path,
+                    return error_run_time("failed to print tree of target path '{}': {}", local_path,
                                           status.error().message());
                 }
             }

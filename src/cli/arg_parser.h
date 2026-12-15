@@ -21,8 +21,6 @@ namespace ctar::cli
         STAT
     };
 
-    constexpr std::string_view PackFileSuffix = ".ctar";
-
     [[nodiscard]] constexpr CommandType GetCommandType(std::string_view arg) noexcept
     {
         if (arg == "--help" || arg == "help")
@@ -53,6 +51,9 @@ namespace ctar::cli
         std::string output_path;
         std::string pack_file_path;
         std::string specified_path;
+        // Set for a one-argument `tree <path>`; RunCommand decides whether the path
+        // is a local directory or an archive by inspecting it, not by its suffix.
+        bool tree_auto_detect = false;
         std::string dump_file_path;
         CompressionConfig comp_config;
         unsigned thread_cnt = 0;
