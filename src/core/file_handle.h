@@ -80,9 +80,12 @@ namespace ctar
     /// @param file_identity when non-null, receives the opened file's device and inode.
     ///        The file is not truncated in that case; the caller can close the probe
     ///        after checking the identity, or truncate before writing.
+    /// @param created_new when non-null with overwrite=true, receives true when this
+    ///        call created a new file and false when it opened an existing one
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileAt(int dir_fd, const std::string& name,
                                                                   const std::string& display_name, bool overwrite,
-                                                                  FileIdentity* file_identity = nullptr);
+                                                                  FileIdentity* file_identity = nullptr,
+                                                                  bool* created_new = nullptr);
 
     // Bounds for a single read/write syscall. The kernel limits how much one call may
     // carry, and the two platforms react differently when the request is too large:

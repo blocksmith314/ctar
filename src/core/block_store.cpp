@@ -1650,6 +1650,57 @@ namespace ctar
         return {};
     }
 
+    namespace
+    {
+        struct PreflightCreatedFile
+        {
+            fs::path relative_path;
+            FileIdentity identity;
+        };
+
+        /// Remove files created by a failed identity preflight, but only while the
+        /// path still refers to the same regular-file inode. Best effort.
+        void RemovePreflightCreatedFiles(const int unpack_root_fd, const fs::path& out_root,
+                                         const std::vector<PreflightCreatedFile>& created_files)
+        {
+            for (const PreflightCreatedFile& created_file : created_files)
+            {
+                try
+                {
+                    auto components = SplitArchivePath(created_file.relative_path);
+                    if (!components || components.value().empty())
+                    {
+                        continue;
+                    }
+                    const std::string file_name = components.value().back();
+                    components.value().pop_back();
+                    auto parent =
+                        OpenDirectoryNoFollow(unpack_root_fd, components.value(), false, nullptr, out_root);
+                    if (!parent)
+                    {
+                        continue;
+                    }
+                    struct stat current_stat{};
+                    if (::fstatat(parent.value().Get(), file_name.c_str(), &current_stat, AT_SYMLINK_NOFOLLOW) != 0)
+                    {
+                        continue;
+                    }
+                    if (!S_ISREG(current_stat.st_mode) ||
+                        static_cast<uint64_t>(current_stat.st_dev) != created_file.identity.device ||
+                        static_cast<uint64_t>(current_stat.st_ino) != created_file.identity.inode)
+                    {
+                        continue;
+                    }
+                    ::unlinkat(parent.value().Get(), file_name.c_str(), 0);
+                }
+                catch (...)
+                {
+                    // Cleanup must not hide the original preflight error.
+                }
+            }
+        }
+    } // namespace
+
     Status BlockStore::CheckOutputFileIdentityCollisions()
     {
         const fs::path out_root(target_path_);
@@ -1658,54 +1709,82 @@ namespace ctar
             return error_run_time("unpack output directory is not open");
         }
         std::map<InodeIdentity, std::string> file_identities;
-        for (const DataBlockMeta& block_meta : data_block_metas_)
+        std::vector<PreflightCreatedFile> created_files;
+        const auto run_preflight = [&]() -> Status
         {
-            const fs::path archive_dir(std::string(block_meta.dir_stats.dir_path));
-            auto archive_components = SplitArchivePath(archive_dir);
-            if (!archive_components)
+            for (const DataBlockMeta& block_meta : data_block_metas_)
             {
-                return std::unexpected(archive_components.error());
-            }
-            fs::path display_dir = out_root;
-            for (const std::string& component : archive_components.value())
-            {
-                display_dir /= component;
-            }
-            const std::string display_dir_str = display_dir.string();
-            auto dir_fd_status =
-                OpenDirectoryNoFollow(unpack_root_fd_, archive_components.value(), false, nullptr, out_root);
-            if (!dir_fd_status)
-            {
-                return std::unexpected(dir_fd_status.error());
-            }
-            const int dir_fd = dir_fd_status.value().Get();
-            for (const entry_id_t file_id : block_meta.file_ids)
-            {
-                auto file_name_status = pack_file_handle_.GetFileNameByFileId(file_id);
-                if (!file_name_status)
+                const fs::path archive_dir(std::string(block_meta.dir_stats.dir_path));
+                auto archive_components = SplitArchivePath(archive_dir);
+                if (!archive_components)
                 {
-                    return error_not_found("failed to find file name in block_{}", block_meta.block_id);
+                    return std::unexpected(archive_components.error());
                 }
-                const std::string file_name(file_name_status.value());
-                const std::string display_path = display_dir_str + "/" + file_name;
-                FileIdentity file_identity;
-                auto w_file_status = NewPosixWriteFileAt(dir_fd, file_name, display_path, true, &file_identity);
-                if (!w_file_status)
+                fs::path display_dir = out_root;
+                fs::path relative_dir;
+                for (const std::string& component : archive_components.value())
                 {
-                    return std::unexpected(w_file_status.error());
+                    display_dir /= component;
+                    relative_dir /= component;
                 }
-                // Close without truncating; the write phase truncates only after every
-                // archive file identity has been checked.
-                w_file_status.value().reset();
-                if (auto status =
-                        RecordInodeIdentity(file_identities, {file_identity.device, file_identity.inode}, display_path);
-                    !status)
+                const std::string display_dir_str = display_dir.string();
+                auto dir_fd_status =
+                    OpenDirectoryNoFollow(unpack_root_fd_, archive_components.value(), false, nullptr, out_root);
+                if (!dir_fd_status)
                 {
-                    return status;
+                    return std::unexpected(dir_fd_status.error());
+                }
+                const int dir_fd = dir_fd_status.value().Get();
+                for (const entry_id_t file_id : block_meta.file_ids)
+                {
+                    auto file_name_status = pack_file_handle_.GetFileNameByFileId(file_id);
+                    if (!file_name_status)
+                    {
+                        return error_not_found("failed to find file name in block_{}", block_meta.block_id);
+                    }
+                    const std::string file_name(file_name_status.value());
+                    const std::string display_path = display_dir_str + "/" + file_name;
+                    FileIdentity file_identity;
+                    bool created_new = false;
+                    auto w_file_status =
+                        NewPosixWriteFileAt(dir_fd, file_name, display_path, true, &file_identity, &created_new);
+                    if (!w_file_status)
+                    {
+                        return std::unexpected(w_file_status.error());
+                    }
+                    // Close without truncating; the write phase truncates only after
+                    // every archive file identity has been checked.
+                    w_file_status.value().reset();
+                    if (created_new)
+                    {
+                        created_files.push_back({relative_dir / file_name, file_identity});
+                    }
+                    if (auto status = RecordInodeIdentity(
+                            file_identities, {file_identity.device, file_identity.inode}, display_path);
+                        !status)
+                    {
+                        return status;
+                    }
                 }
             }
+            return {};
+        };
+
+        Status preflight_status;
+        try
+        {
+            preflight_status = run_preflight();
         }
-        return {};
+        catch (...)
+        {
+            RemovePreflightCreatedFiles(unpack_root_fd_, out_root, created_files);
+            throw;
+        }
+        if (!preflight_status)
+        {
+            RemovePreflightCreatedFiles(unpack_root_fd_, out_root, created_files);
+        }
+        return preflight_status;
     }
 
     Status BlockStore::ReadPackHeaderOnly(const std::string& pack_file_path)

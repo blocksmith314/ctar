@@ -513,7 +513,7 @@ namespace ctar
 
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileAt(const int dir_fd, const std::string& name,
                                                                  const std::string& display_name, const bool overwrite,
-                                                                 FileIdentity* file_identity)
+                                                                 FileIdentity* file_identity, bool* created_new)
     {
         if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos ||
             name.find('\0') != std::string::npos)
@@ -534,14 +534,48 @@ namespace ctar
                 return error_io("refusing to overwrite non-regular file {}", display_name);
             }
         }
-        int open_flags = O_WRONLY | O_CREAT | O_NOFOLLOW | kOpenBaseFlags;
-        // O_NONBLOCK keeps a pre-existing FIFO from blocking the open; the fstat()
-        // below rejects anything that is not a regular file before truncating it.
-        open_flags |= overwrite ? O_NONBLOCK : O_EXCL;
-        const int fd = ::openat(dir_fd, name.c_str(), open_flags, 0644);
+        // O_NONBLOCK keeps a pre-existing FIFO from blocking the overwrite open; the
+        // fstat() below rejects anything that is not a regular file.
+        int fd = -1;
+        int open_errno = 0;
+        if (!overwrite)
+        {
+            fd = ::openat(dir_fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | kOpenBaseFlags, 0644);
+            open_errno = errno;
+            if (fd >= 0 && created_new != nullptr)
+            {
+                *created_new = true;
+            }
+        }
+        else if (created_new != nullptr)
+        {
+            // Try O_EXCL first so the caller can tell whether this call created the
+            // file; if the path already exists, reopen it with the overwrite flags.
+            fd = ::openat(dir_fd, name.c_str(),
+                          O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | kOpenBaseFlags, 0644);
+            if (fd >= 0)
+            {
+                *created_new = true;
+            }
+            else
+            {
+                fd = ::openat(dir_fd, name.c_str(),
+                              O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | kOpenBaseFlags, 0644);
+                open_errno = errno;
+                if (fd >= 0)
+                {
+                    *created_new = false;
+                }
+            }
+        }
+        else
+        {
+            fd = ::openat(dir_fd, name.c_str(),
+                          O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | kOpenBaseFlags, 0644);
+            open_errno = errno;
+        }
         if (fd < 0)
         {
-            const int open_errno = errno;
             if (open_errno == EEXIST && !overwrite)
             {
                 return error_io("output path '{}' already exists (possibly a case-insensitive collision)",
