@@ -1,8 +1,12 @@
 #include <cctype>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <unistd.h>
 #include <xxhash.h>
 
 #include "api/ctar.h"
@@ -158,19 +162,40 @@ namespace ctar::cli
 
     namespace
     {
-        /// True when @p path is a regular file whose first four bytes are the ctar
-        /// magic number. Used to tell an archive from a directory without relying on
-        /// the file suffix.
-        bool HasCtarMagic(const std::filesystem::path& path)
+        /// ResultStatus<bool>: true when @p path is a regular file whose first four
+        /// bytes are the ctar magic number, false for a readable non-archive file, and
+        /// an error when the file cannot be opened or read. Used to tell an archive
+        /// from a directory without relying on the file suffix.
+        ResultStatus<bool> HasCtarMagic(const std::filesystem::path& path)
         {
-            std::ifstream input(path, std::ios::binary);
-            if (!input)
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0)
             {
-                return false;
+                return error_io("failed to open for reading: {}", std::strerror(errno));
             }
             char magic_bytes[sizeof(uint32_t)]{};
-            input.read(magic_bytes, static_cast<std::streamsize>(sizeof(magic_bytes)));
-            if (input.gcount() != static_cast<std::streamsize>(sizeof(magic_bytes)))
+            size_t total_read = 0;
+            while (total_read < sizeof(magic_bytes))
+            {
+                const ssize_t bytes_read = ::read(fd, magic_bytes + total_read, sizeof(magic_bytes) - total_read);
+                if (bytes_read < 0)
+                {
+                    if (errno == EINTR)
+                    {
+                        continue;
+                    }
+                    const int read_errno = errno;
+                    ::close(fd);
+                    return error_io("failed to read: {}", std::strerror(read_errno));
+                }
+                if (bytes_read == 0)
+                {
+                    break;
+                }
+                total_read += static_cast<size_t>(bytes_read);
+            }
+            ::close(fd);
+            if (total_read != sizeof(magic_bytes))
             {
                 return false;
             }
@@ -417,6 +442,9 @@ namespace ctar::cli
 
     Status ParseArgs(int argc, char** argv, CliOption& opt)
     {
+        // Clear state that depends on the previous parse so a reused CliOption
+        // cannot keep a stale one-argument tree auto-detection flag.
+        opt.tree_auto_detect = false;
         if (argc < 2)
         {
             return error_invalid_arg("no command specified");
@@ -898,10 +926,23 @@ namespace ctar::cli
                     {
                         // Local directory: keep local_path as the directory to scan.
                     }
-                    else if (std::filesystem::is_regular_file(candidate_status) && HasCtarMagic(candidate))
+                    else if (std::filesystem::is_regular_file(candidate_status))
                     {
-                        archive_path = local_path;
-                        local_path.clear();
+                        auto has_magic = HasCtarMagic(candidate);
+                        if (!has_magic)
+                        {
+                            return error_run_time("failed to inspect '{}': {}", local_path,
+                                                  has_magic.error().message());
+                        }
+                        if (has_magic.value())
+                        {
+                            archive_path = local_path;
+                            local_path.clear();
+                        }
+                        else
+                        {
+                            return error_run_time("path '{}' is neither a directory nor a ctar archive", local_path);
+                        }
                     }
                     else
                     {

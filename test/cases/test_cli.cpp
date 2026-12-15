@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <fstream>
 #include <sstream>
+#include <unistd.h>
 
 #include "src/cli/arg_parser.h"
 #include "test/tools/dir_compare.h"
@@ -506,6 +507,24 @@ namespace ctar
         }
     }
 
+    TEST(ArgParserTest, TreeAutoDetectFlagResetsOnReuse)
+    {
+        cli::CliOption opt{};
+        const std::vector<std::string_view> single_args{"ctar", "tree", "archive"};
+        ASSERT_TRUE(cli::ParseArgs(single_args, opt));
+        ASSERT_TRUE(opt.tree_auto_detect);
+
+        const std::vector<std::string_view> two_args{"ctar", "tree", "archive", "inner"};
+        ASSERT_TRUE(cli::ParseArgs(two_args, opt));
+        EXPECT_FALSE(opt.tree_auto_detect);
+
+        ASSERT_TRUE(cli::ParseArgs(single_args, opt));
+        ASSERT_TRUE(opt.tree_auto_detect);
+        const std::vector<std::string_view> ls_args{"ctar", "ls", "archive"};
+        ASSERT_TRUE(cli::ParseArgs(ls_args, opt));
+        EXPECT_FALSE(opt.tree_auto_detect);
+    }
+
     TEST(ArgParserTest, TreeFromArchiveFile)
     {
         cli::CliOption opt{};
@@ -708,6 +727,33 @@ namespace ctar
         ASSERT_FALSE(status);
         EXPECT_NE(status.error().message().find("neither a directory nor a ctar archive"), std::string::npos)
             << status.error().message();
+        fs::remove(file);
+    }
+
+    TEST(CommandTest, TreeAutoDetectReportsUnreadableFile)
+    {
+        if (::geteuid() == 0)
+        {
+            GTEST_SKIP() << "permission checks are bypassed for root";
+        }
+        const fs::path file{"tree_auto_detect_unreadable.txt"};
+        std::ofstream(file) << "hello";
+        std::error_code ec;
+        fs::permissions(file, fs::perms::none, ec);
+        ASSERT_FALSE(ec) << ec.message();
+        const std::string tree_path = file.string();
+
+        cli::CliOption opt{};
+        std::vector<std::string_view> args{"ctar", "tree", tree_path};
+        ASSERT_TRUE(ParseArgs(args, opt));
+        const Status status = cli::RunCommand(opt);
+        ASSERT_FALSE(status);
+        EXPECT_NE(status.error().message().find("failed to open for reading"), std::string::npos)
+            << status.error().message();
+        EXPECT_EQ(status.error().message().find("neither a directory"), std::string::npos)
+            << status.error().message();
+
+        fs::permissions(file, fs::perms::owner_all, ec);
         fs::remove(file);
     }
 
