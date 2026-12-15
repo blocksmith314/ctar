@@ -116,6 +116,11 @@ ctar ls pack_file.ctar
 ctar dump pack_file.ctar
 ```
 
+Archives are identified by their content (the header magic), not by their file name: `.ctar` is only a
+naming convention, so `pack`, `unpack`, `tree`, `ls`, `dump` and `stat` accept any file name. A
+single-argument `tree` treats a directory as a local folder and a file beginning with the ctar magic as
+an archive.
+
 `pack` writes to a temporary file in the destination directory and publishes it only after the archive is
 complete and synced, so a failed or interrupted pack never leaves a partial archive under the final name.
 Without `--force` the final step uses a hard link, so an existing archive is never overwritten; on a

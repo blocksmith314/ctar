@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <fstream>
 #include <sstream>
 
 #include "src/cli/arg_parser.h"
@@ -156,7 +157,8 @@ namespace ctar
         {
             const std::vector<std::string_view> args{"ctar", "stat", "xx"};
             status = cli::ParseArgs(args, opt);
-            EXPECT_FALSE(status);
+            EXPECT_TRUE(status);
+            ASSERT_EQ(opt.pack_file_path, "xx");
         }
     }
 
@@ -248,7 +250,9 @@ namespace ctar
             const std::vector<std::string_view> args{"ctar", "tree", "--max-metadata-size", "2G", "a.ctar"};
             ASSERT_TRUE(cli::ParseArgs(args, opt));
             EXPECT_EQ(opt.max_metadata_size, 2ULL * 1024 * 1024 * 1024);
-            EXPECT_EQ(opt.pack_file_path, "a.ctar");
+            EXPECT_EQ(opt.specified_path, "a.ctar");
+            EXPECT_TRUE(opt.tree_auto_detect);
+            EXPECT_TRUE(opt.pack_file_path.empty());
         }
         {
             cli::CliOption opt{};
@@ -446,6 +450,7 @@ namespace ctar
         EXPECT_EQ(opt.cmd, cli::CommandType::TREE);
         EXPECT_EQ(opt.specified_path, "docs");
         EXPECT_TRUE(opt.pack_file_path.empty());
+        EXPECT_TRUE(opt.tree_auto_detect);
     }
 
     TEST(ArgParserTest, TreePathTrailingSlashTrimmed)
@@ -456,6 +461,49 @@ namespace ctar
 
         EXPECT_TRUE(status);
         EXPECT_EQ(opt.specified_path, "docs");
+        EXPECT_TRUE(opt.tree_auto_detect);
+    }
+
+    TEST(ArgParserTest, TreeSingleArgumentDoesNotUseSuffix)
+    {
+        cli::CliOption opt{};
+        std::vector<std::string_view> args{"ctar", "tree", "archive.ctar"};
+        auto status = cli::ParseArgs(args, opt);
+
+        ASSERT_TRUE(status);
+        EXPECT_EQ(opt.specified_path, "archive.ctar");
+        EXPECT_TRUE(opt.pack_file_path.empty());
+        EXPECT_TRUE(opt.tree_auto_detect);
+    }
+
+    TEST(ArgParserTest, ArchivePathsWithoutSuffixAreAccepted)
+    {
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "stat", "archive_without_suffix"};
+            ASSERT_TRUE(cli::ParseArgs(args, opt));
+            EXPECT_EQ(opt.pack_file_path, "archive_without_suffix");
+        }
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "ls", "archive_without_suffix"};
+            ASSERT_TRUE(cli::ParseArgs(args, opt));
+            EXPECT_EQ(opt.pack_file_path, "archive_without_suffix");
+        }
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "dump", "archive_without_suffix"};
+            ASSERT_TRUE(cli::ParseArgs(args, opt));
+            EXPECT_EQ(opt.pack_file_path, "archive_without_suffix");
+        }
+        {
+            cli::CliOption opt{};
+            const std::vector<std::string_view> args{"ctar", "tree", "archive_without_suffix", "inner"};
+            ASSERT_TRUE(cli::ParseArgs(args, opt));
+            EXPECT_EQ(opt.pack_file_path, "archive_without_suffix");
+            EXPECT_EQ(opt.specified_path, "inner");
+            EXPECT_FALSE(opt.tree_auto_detect);
+        }
     }
 
     TEST(ArgParserTest, TreeFromArchiveFile)
@@ -473,6 +521,7 @@ namespace ctar
         EXPECT_EQ(opt.cmd, cli::CommandType::TREE);
         EXPECT_EQ(opt.specified_path, "inner_dir");
         EXPECT_EQ(opt.pack_file_path, "test.ctar");
+        EXPECT_FALSE(opt.tree_auto_detect);
     }
 
     TEST(ArgParserTest, TreeUnknownOption)
@@ -623,6 +672,45 @@ namespace ctar
         ASSERT_EQ(hash_value, target_result);
     }
 
+    TEST(CommandTest, TreeAutoDetectDirectoryWithArchiveSuffix)
+    {
+        const fs::path root{"tree_auto_detect_dir_test"};
+        fs::remove_all(root);
+        const fs::path archive_named_dir = root / "x.ctar";
+        fs::create_directories(archive_named_dir);
+        std::ofstream(archive_named_dir / "inside.txt") << "inside";
+        const std::string tree_path = archive_named_dir.string();
+
+        cli::CliOption opt{};
+        std::vector<std::string_view> args{"ctar", "tree", tree_path};
+        ASSERT_TRUE(ParseArgs(args, opt));
+        ASSERT_TRUE(opt.tree_auto_detect);
+        std::ostringstream output;
+        {
+            test::CoutRedirectGuard redirect(output);
+            const Status status = cli::RunCommand(opt);
+            EXPECT_TRUE(status) << (status ? "" : status.error().message());
+        }
+        EXPECT_NE(output.str().find("inside.txt"), std::string::npos);
+        fs::remove_all(root);
+    }
+
+    TEST(CommandTest, TreeAutoDetectRejectsNonArchiveFile)
+    {
+        const fs::path file{"tree_auto_detect_not_archive.txt"};
+        std::ofstream(file) << "hello";
+        const std::string tree_path = file.string();
+
+        cli::CliOption opt{};
+        std::vector<std::string_view> args{"ctar", "tree", tree_path};
+        ASSERT_TRUE(ParseArgs(args, opt));
+        const Status status = cli::RunCommand(opt);
+        ASSERT_FALSE(status);
+        EXPECT_NE(status.error().message().find("neither a directory nor a ctar archive"), std::string::npos)
+            << status.error().message();
+        fs::remove(file);
+    }
+
     TEST_F(CommandPresetFileTest, STAT)
     {
         {
@@ -765,6 +853,75 @@ namespace ctar
         for (const auto& keyword : preset_key_words)
         {
             EXPECT_NE(tree_text.find(keyword), std::string::npos) << "tree output missing keyword: " << keyword;
+        }
+    }
+
+    TEST_F(CommandPresetFileTest, SuffixlessArchiveAcceptedByReadCommands)
+    {
+        const std::string suffixless_archive = (pack_dir_ / "archive_without_suffix").string();
+        {
+            cli::CliOption opt{};
+            std::vector<std::string_view> args{"ctar", "pack", arg_source, suffixless_archive};
+            ASSERT_TRUE(ParseArgs(args, opt));
+            ASSERT_TRUE(cli::RunCommand(opt));
+        }
+        {
+            cli::CliOption opt{};
+            std::vector<std::string_view> args{"ctar", "stat", suffixless_archive};
+            ASSERT_TRUE(ParseArgs(args, opt));
+            std::ostringstream output;
+            {
+                test::CoutRedirectGuard redirect(output);
+                ASSERT_TRUE(cli::RunCommand(opt));
+            }
+            EXPECT_NE(output.str().find("file count:"), std::string::npos);
+        }
+        {
+            cli::CliOption opt{};
+            std::vector<std::string_view> args{"ctar", "ls", suffixless_archive};
+            ASSERT_TRUE(ParseArgs(args, opt));
+            std::ostringstream output;
+            {
+                test::CoutRedirectGuard redirect(output);
+                ASSERT_TRUE(cli::RunCommand(opt));
+            }
+            EXPECT_FALSE(output.str().empty());
+        }
+        {
+            cli::CliOption opt{};
+            std::vector<std::string_view> args{"ctar", "dump", suffixless_archive};
+            ASSERT_TRUE(ParseArgs(args, opt));
+            std::ostringstream output;
+            {
+                test::CoutRedirectGuard redirect(output);
+                ASSERT_TRUE(cli::RunCommand(opt));
+            }
+            EXPECT_FALSE(output.str().empty());
+        }
+        {
+            cli::CliOption opt{};
+            std::vector<std::string_view> args{"ctar", "tree", suffixless_archive};
+            ASSERT_TRUE(ParseArgs(args, opt));
+            ASSERT_TRUE(opt.tree_auto_detect);
+            std::ostringstream output;
+            {
+                test::CoutRedirectGuard redirect(output);
+                ASSERT_TRUE(cli::RunCommand(opt));
+            }
+            ASSERT_FALSE(preset_key_words.empty());
+            EXPECT_NE(output.str().find(preset_key_words.front()), std::string::npos);
+        }
+        {
+            cli::CliOption opt{};
+            std::vector<std::string_view> args{"ctar", "tree", suffixless_archive, arg_source};
+            ASSERT_TRUE(ParseArgs(args, opt));
+            std::ostringstream output;
+            {
+                test::CoutRedirectGuard redirect(output);
+                ASSERT_TRUE(cli::RunCommand(opt));
+            }
+            ASSERT_FALSE(preset_key_words.empty());
+            EXPECT_NE(output.str().find(preset_key_words.front()), std::string::npos);
         }
     }
 
