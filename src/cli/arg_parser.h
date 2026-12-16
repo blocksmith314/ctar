@@ -1,5 +1,6 @@
 #ifndef CTAR_ARG_PARSER_H
 #define CTAR_ARG_PARSER_H
+#include <filesystem>
 #include <ostream>
 #include <string>
 #include "api/ctar.h"
@@ -84,8 +85,19 @@ namespace ctar::cli
 
     Status ParseCommonOptions(int argc, char** argv, int& pos, CliOption& opt, std::string_view subcommand_name);
 
+    /// @brief Parse a command line into @p opt. All command-specific fields start
+    /// from their default values, so a previously used CliOption can be reused.
     Status ParseArgs(int argc, char** argv, CliOption& opt);
     [[nodiscard]] Status ParseArgs(const std::vector<std::string_view>& args, CliOption& opt);
+
+    namespace detail
+    {
+        /// @brief Probe whether @p path is a regular file that starts with the ctar
+        /// magic number. Returns true for a ctar archive, false for a readable
+        /// non-archive or non-regular file, and an error when the file cannot be
+        /// opened, inspected or read.
+        ResultStatus<bool> HasCtarMagic(const std::filesystem::path& path);
+    } // namespace detail
 
     void PrintStats(const FileStats& file_stats, uint64_t pack_file_bytes, int64_t elapsed_time,
                     std::ostream& out = std::cout);

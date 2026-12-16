@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <xxhash.h>
 
@@ -160,18 +161,26 @@ namespace ctar::cli
         std::println(std::cerr, "Run 'ctar --help' for usage.");
     }
 
-    namespace
+    namespace detail
     {
-        /// ResultStatus<bool>: true when @p path is a regular file whose first four
-        /// bytes are the ctar magic number, false for a readable non-archive file, and
-        /// an error when the file cannot be opened or read. Used to tell an archive
-        /// from a directory without relying on the file suffix.
         ResultStatus<bool> HasCtarMagic(const std::filesystem::path& path)
         {
-            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
             if (fd < 0)
             {
                 return error_io("failed to open for reading: {}", std::strerror(errno));
+            }
+            struct stat file_stat{};
+            if (::fstat(fd, &file_stat) != 0)
+            {
+                const int stat_errno = errno;
+                ::close(fd);
+                return error_io("failed to stat: {}", std::strerror(stat_errno));
+            }
+            if (!S_ISREG(file_stat.st_mode))
+            {
+                ::close(fd);
+                return false;
             }
             char magic_bytes[sizeof(uint32_t)]{};
             size_t total_read = 0;
@@ -201,7 +210,10 @@ namespace ctar::cli
             }
             return DecodeFixed32(magic_bytes) == kMagicNumber;
         }
+    } // namespace detail
 
+    namespace
+    {
         // Parse a byte size with the same 1024-based suffixes as HumanReadableBytes:
         // 123, 123B, 123K, 123KB, 123KiB, ... 0 means "no limit" to callers.
         bool ParseSize(std::string_view text, uint64_t& out)
@@ -442,9 +454,9 @@ namespace ctar::cli
 
     Status ParseArgs(int argc, char** argv, CliOption& opt)
     {
-        // Clear state that depends on the previous parse so a reused CliOption
-        // cannot keep a stale one-argument tree auto-detection flag.
-        opt.tree_auto_detect = false;
+        // Start from defaults so a reused CliOption cannot keep paths, flags,
+        // limits or compression settings from a previous parse.
+        opt = CliOption{};
         if (argc < 2)
         {
             return error_invalid_arg("no command specified");
@@ -928,7 +940,7 @@ namespace ctar::cli
                     }
                     else if (std::filesystem::is_regular_file(candidate_status))
                     {
-                        auto has_magic = HasCtarMagic(candidate);
+                        auto has_magic = detail::HasCtarMagic(candidate);
                         if (!has_magic)
                         {
                             return error_run_time("failed to inspect '{}': {}", local_path,
