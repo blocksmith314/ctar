@@ -1,6 +1,7 @@
-#include <gtest/gtest.h>
 #include <fstream>
+#include <gtest/gtest.h>
 #include <sstream>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "src/cli/arg_parser.h"
@@ -11,6 +12,31 @@
 
 namespace ctar
 {
+    namespace
+    {
+        void ExpectDefaultCommandFields(const cli::CliOption& opt)
+        {
+            const cli::CliOption defaults{};
+            EXPECT_EQ(opt.source_path, defaults.source_path);
+            EXPECT_EQ(opt.output_path, defaults.output_path);
+            EXPECT_EQ(opt.pack_file_path, defaults.pack_file_path);
+            EXPECT_EQ(opt.specified_path, defaults.specified_path);
+            EXPECT_EQ(opt.tree_auto_detect, defaults.tree_auto_detect);
+            EXPECT_EQ(opt.dump_file_path, defaults.dump_file_path);
+            EXPECT_EQ(opt.comp_config.compression_type, defaults.comp_config.compression_type);
+            EXPECT_EQ(opt.comp_config.compression_param, defaults.comp_config.compression_param);
+            EXPECT_EQ(opt.thread_cnt, defaults.thread_cnt);
+            EXPECT_EQ(opt.recursive, defaults.recursive);
+            EXPECT_EQ(opt.enable_human_readable, defaults.enable_human_readable);
+            EXPECT_EQ(opt.enable_dump_header, defaults.enable_dump_header);
+            EXPECT_EQ(opt.force, defaults.force);
+            EXPECT_EQ(opt.max_decompressed_file_size, defaults.max_decompressed_file_size);
+            EXPECT_EQ(opt.max_unpack_memory_bytes, defaults.max_unpack_memory_bytes);
+            EXPECT_EQ(opt.max_metadata_size, defaults.max_metadata_size);
+            EXPECT_EQ(opt.input_data, defaults.input_data);
+            EXPECT_EQ(opt.enable_hash_file, defaults.enable_hash_file);
+        }
+    } // namespace
 
     TEST(ArgParserTest, NoSubCommand)
     {
@@ -525,6 +551,64 @@ namespace ctar
         EXPECT_FALSE(opt.tree_auto_detect);
     }
 
+    TEST(ArgParserTest, ReuseResetsAllCommandFields)
+    {
+        cli::CliOption opt{};
+        opt.cmd = cli::CommandType::UNPACK;
+        opt.source_path = "old_source";
+        opt.output_path = "old_output";
+        opt.pack_file_path = "old_archive";
+        opt.specified_path = "old_inner";
+        opt.tree_auto_detect = true;
+        opt.dump_file_path = "old_dump.tsv";
+        opt.comp_config.compression_type = CompressionType::kLZ4HC;
+        opt.comp_config.compression_param = 7;
+        opt.thread_cnt = 9;
+        opt.recursive = false;
+        opt.enable_human_readable = true;
+        opt.enable_dump_header = true;
+        opt.force = true;
+        opt.max_decompressed_file_size = 123;
+        opt.max_unpack_memory_bytes = 456;
+        opt.max_metadata_size = 789;
+        opt.input_data = "old_input";
+        opt.enable_hash_file = true;
+
+        const std::vector<std::string_view> help_args{"ctar", "help"};
+        ASSERT_TRUE(cli::ParseArgs(help_args, opt));
+        EXPECT_EQ(opt.cmd, cli::CommandType::HELP);
+        ExpectDefaultCommandFields(opt);
+    }
+
+    TEST(ArgParserTest, ReusePackToUnpackDoesNotLeakOptions)
+    {
+        cli::CliOption opt{};
+        const std::vector<std::string_view> pack_args{"ctar",  "pack", "-f", "-t",  "4",       "-c",
+                                                      "lz4hc", "-p",   "5",  "src", "out.ctar"};
+        ASSERT_TRUE(cli::ParseArgs(pack_args, opt));
+        ASSERT_TRUE(opt.force);
+        ASSERT_EQ(opt.thread_cnt, 4U);
+        ASSERT_EQ(opt.comp_config.compression_type, CompressionType::kLZ4HC);
+        ASSERT_EQ(opt.comp_config.compression_param, 5);
+
+        const std::vector<std::string_view> unpack_args{"ctar", "unpack", "in.ctar", "out"};
+        ASSERT_TRUE(cli::ParseArgs(unpack_args, opt));
+        EXPECT_EQ(opt.cmd, cli::CommandType::UNPACK);
+        EXPECT_EQ(opt.source_path, "in.ctar");
+        EXPECT_EQ(opt.output_path, "out");
+        EXPECT_FALSE(opt.force);
+        EXPECT_EQ(opt.thread_cnt, 0U);
+        const cli::CliOption defaults{};
+        EXPECT_EQ(opt.comp_config.compression_type, defaults.comp_config.compression_type);
+        EXPECT_EQ(opt.comp_config.compression_param, defaults.comp_config.compression_param);
+        EXPECT_TRUE(opt.pack_file_path.empty());
+        EXPECT_TRUE(opt.specified_path.empty());
+        EXPECT_FALSE(opt.tree_auto_detect);
+        EXPECT_TRUE(opt.dump_file_path.empty());
+        EXPECT_FALSE(opt.enable_human_readable);
+        EXPECT_FALSE(opt.enable_dump_header);
+    }
+
     TEST(ArgParserTest, TreeFromArchiveFile)
     {
         cli::CliOption opt{};
@@ -562,6 +646,58 @@ namespace ctar
             EXPECT_NE(status.error().err_message.find("unknown option for tree"), std::string::npos)
                 << status.error().message();
         }
+    }
+
+    TEST(HasCtarMagicTest, ReadsMagicOnlyFromRegularFiles)
+    {
+        const fs::path archive_file{"has_ctar_magic_archive_test"};
+        const fs::path plain_file{"has_ctar_magic_plain_test"};
+        const fs::path short_file{"has_ctar_magic_short_test"};
+        const fs::path missing_file{"has_ctar_magic_missing_test"};
+        {
+            std::ofstream output(archive_file, std::ios::binary);
+            output << "CTAR";
+        }
+        {
+            std::ofstream output(plain_file, std::ios::binary);
+            output << "hello";
+        }
+        {
+            std::ofstream output(short_file, std::ios::binary);
+            output << "CTA";
+        }
+        fs::remove(missing_file);
+
+        const auto archive_magic = cli::detail::HasCtarMagic(archive_file);
+        ASSERT_TRUE(archive_magic);
+        EXPECT_TRUE(archive_magic.value());
+
+        const auto plain_magic = cli::detail::HasCtarMagic(plain_file);
+        ASSERT_TRUE(plain_magic);
+        EXPECT_FALSE(plain_magic.value());
+
+        const auto short_magic = cli::detail::HasCtarMagic(short_file);
+        ASSERT_TRUE(short_magic);
+        EXPECT_FALSE(short_magic.value());
+
+        const auto missing_magic = cli::detail::HasCtarMagic(missing_file);
+        ASSERT_FALSE(missing_magic);
+        EXPECT_NE(missing_magic.error().message().find("failed to open for reading"), std::string::npos);
+
+        fs::remove(archive_file);
+        fs::remove(plain_file);
+        fs::remove(short_file);
+    }
+
+    TEST(HasCtarMagicTest, RejectsFifoWithoutBlocking)
+    {
+        const fs::path fifo_path{"has_ctar_magic_fifo_test"};
+        fs::remove(fifo_path);
+        ASSERT_EQ(::mkfifo(fifo_path.c_str(), 0600), 0);
+        const auto fifo_magic = cli::detail::HasCtarMagic(fifo_path);
+        ASSERT_TRUE(fifo_magic);
+        EXPECT_FALSE(fifo_magic.value());
+        fs::remove(fifo_path);
     }
 
     TEST(ArgParserTest, LsArchiveOnly)
