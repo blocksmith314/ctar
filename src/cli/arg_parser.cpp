@@ -167,21 +167,16 @@ namespace ctar::cli
                 return std::unexpected(read_file_status.error());
             }
             auto& read_file = read_file_status.value();
-            auto is_regular_status = read_file->IsRegularFile();
-            if (!is_regular_status)
+            auto file_info_status = read_file->GetFileInfo();
+            if (!file_info_status)
             {
-                return std::unexpected(is_regular_status.error());
+                return std::unexpected(file_info_status.error());
             }
-            if (!is_regular_status.value())
+            if (!file_info_status.value().is_regular)
             {
                 return false;
             }
-            auto file_size_status = read_file->GetFileSize();
-            if (!file_size_status)
-            {
-                return std::unexpected(file_size_status.error());
-            }
-            if (file_size_status.value() < sizeof(uint32_t))
+            if (file_info_status.value().size < sizeof(uint32_t))
             {
                 return false;
             }

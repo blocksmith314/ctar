@@ -21,6 +21,13 @@ namespace ctar
     };
 #endif
 
+    /// @brief Size and type information for an opened read file.
+    struct ReadFileInfo
+    {
+        uint64_t size = 0;
+        bool is_regular = false;
+    };
+
     class ReadFile
     {
     public:
@@ -36,8 +43,8 @@ namespace ctar
         virtual ResultStatus<size_t> RandomRead(uint64_t offset, size_t read_size, char* read_buffer) = 0;
         virtual ResultStatus<size_t> RandomReadV(const struct iovec* iov, int iov_cnt, uint64_t offset) = 0;
         virtual ResultStatus<size_t> GetFileSize() = 0;
-        /// @brief Report whether the opened descriptor refers to a regular file.
-        virtual ResultStatus<bool> IsRegularFile() = 0;
+        /// @brief Return the opened file's size and whether it is a regular file.
+        virtual ResultStatus<ReadFileInfo> GetFileInfo() = 0;
     };
 
     class WriteFile

@@ -82,9 +82,10 @@ namespace ctar::test
 
         auto read_result = ctar::NewPosixReadFile(std::string(kTestFile));
         ASSERT_TRUE(read_result);
-        auto is_regular = read_result.value()->IsRegularFile();
-        ASSERT_TRUE(is_regular) << is_regular.error().message();
-        EXPECT_TRUE(is_regular.value());
+        auto file_info = read_result.value()->GetFileInfo();
+        ASSERT_TRUE(file_info) << file_info.error().message();
+        EXPECT_TRUE(file_info.value().is_regular);
+        EXPECT_EQ(file_info.value().size, data.size());
         auto file_size = read_result.value()->GetFileSize();
         ASSERT_TRUE(file_size) << file_size.error().message();
         EXPECT_EQ(file_size.value(), data.size());
@@ -103,9 +104,9 @@ namespace ctar::test
         auto read_result = ctar::NewPosixReadFile(fifo.string(), true);
         ::alarm(0);
         ASSERT_TRUE(read_result) << read_result.error().message();
-        auto is_regular = read_result.value()->IsRegularFile();
-        ASSERT_TRUE(is_regular) << is_regular.error().message();
-        EXPECT_FALSE(is_regular.value());
+        auto file_info = read_result.value()->GetFileInfo();
+        ASSERT_TRUE(file_info) << file_info.error().message();
+        EXPECT_FALSE(file_info.value().is_regular);
 
         fs::remove_all(dir);
     }

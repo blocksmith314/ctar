@@ -308,22 +308,22 @@ namespace ctar
 
         ResultStatus<size_t> GetFileSize() override
         {
-            struct stat st{};
-            if (::fstat(fd_guard_.fd, &st) != 0)
+            auto info_status = GetFileInfo();
+            if (!info_status)
             {
-                return error_io("fstat {} failed: {}", file_name_, strerror(errno));
+                return std::unexpected(info_status.error());
             }
-            return static_cast<uint64_t>(st.st_size);
+            return static_cast<size_t>(info_status.value().size);
         }
 
-        ResultStatus<bool> IsRegularFile() override
+        ResultStatus<ReadFileInfo> GetFileInfo() override
         {
             struct stat file_stat{};
             if (::fstat(fd_guard_.fd, &file_stat) != 0)
             {
                 return error_io("fstat {} failed: {}", file_name_, strerror(errno));
             }
-            return S_ISREG(file_stat.st_mode) != 0;
+            return ReadFileInfo{static_cast<uint64_t>(file_stat.st_size), S_ISREG(file_stat.st_mode) != 0};
         }
     };
 
