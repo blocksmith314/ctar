@@ -95,6 +95,96 @@ namespace ctar
         EXPECT_GE(dir_meta.max_file_size, bytes_per_file);
     }
 
+    TEST_F(FileGeneratorTest, RejectsInvalidRandomOptions)
+    {
+        test::FileGenerator generator(test_root_path);
+
+        test::GeneratorOption option;
+        option.max_dir_depth = 0;
+        EXPECT_FALSE(generator.GenerateRandomFiles(option));
+        EXPECT_TRUE(fs::is_empty(test_root_path));
+
+        option = test::GeneratorOption{};
+        option.min_file_size = 2048;
+        option.max_file_size = 1024;
+        EXPECT_FALSE(generator.GenerateRandomFiles(option));
+        EXPECT_TRUE(fs::is_empty(test_root_path));
+
+        option = test::GeneratorOption{};
+        option.compressed_file_interval = 0;
+        EXPECT_FALSE(generator.GenerateRandomFiles(option));
+        EXPECT_TRUE(fs::is_empty(test_root_path));
+
+        option = test::GeneratorOption{};
+        option.create_zero_file = true;
+        option.zero_file_interval = 0;
+        EXPECT_FALSE(generator.GenerateRandomFiles(option));
+        EXPECT_TRUE(fs::is_empty(test_root_path));
+    }
+
+    TEST_F(FileGeneratorTest, RejectsZeroBytesPerLine)
+    {
+        test::FileGenerator generator(test_root_path);
+        EXPECT_FALSE(generator.GeneratePresetFiles(256, 0));
+        EXPECT_TRUE(fs::is_empty(test_root_path));
+        EXPECT_EQ(generator.file_cnt, 0ULL);
+        EXPECT_EQ(generator.total_file_size, 0ULL);
+    }
+
+    TEST_F(FileGeneratorTest, CreatesMissingBaseDirectory)
+    {
+        const fs::path base_path = test_root_path / "nested" / "base";
+        ASSERT_FALSE(fs::exists(base_path));
+
+        test::FileGenerator generator(base_path);
+        test::GeneratorOption option;
+        option.first_level_dir_count = 0;
+        option.max_dir_depth = 1;
+        option.file_count = 5;
+        option.min_file_size = 16;
+        option.max_file_size = 32;
+        option.create_junk_file = false;
+        ASSERT_TRUE(generator.GenerateRandomFiles(option));
+
+        EXPECT_TRUE(fs::is_directory(base_path));
+        size_t file_count = 0;
+        for (const auto& entry : fs::directory_iterator(base_path))
+        {
+            if (entry.is_regular_file())
+            {
+                ++file_count;
+            }
+        }
+        EXPECT_EQ(file_count, option.file_count);
+    }
+
+    TEST(FileGeneratorArgParserTest, RejectsZeroBytesPerLine)
+    {
+        test::GeneratorOption option;
+        char program_name[] = "file_generator";
+        char mode_flag[] = "--mode";
+        char preset_mode[] = "preset";
+        char bytes_per_line_flag[] = "--bytes-per-line";
+        char zero_value[] = "0";
+        char* argv[] = {program_name, mode_flag, preset_mode, bytes_per_line_flag, zero_value, nullptr};
+        EXPECT_FALSE(test::ParseGeneratorArgs(5, argv, option));
+        EXPECT_EQ(option.bytes_per_line, 0U);
+    }
+
+    TEST(FileGeneratorArgParserTest, ParsesPresetOptions)
+    {
+        test::GeneratorOption option;
+        char program_name[] = "file_generator";
+        char mode_flag[] = "--mode";
+        char preset_mode[] = "preset";
+        char bytes_per_line_flag[] = "--bytes-per-line";
+        char line_bytes[] = "16";
+        char* argv[] = {program_name, mode_flag, preset_mode, bytes_per_line_flag, line_bytes, nullptr};
+        ASSERT_TRUE(test::ParseGeneratorArgs(5, argv, option));
+        EXPECT_FALSE(option.random_mode);
+        EXPECT_EQ(option.bytes_per_line, 16U);
+    }
+
     TEST_F(FileGeneratorTest, GenerateRandomFilesWithFirstLevelDir)
     {
         test::FileGenerator gen(test_root_path);

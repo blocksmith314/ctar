@@ -66,6 +66,10 @@ namespace ctar::test
         uint64_t max_file_size = 1024 * 1024;
     };
 
+    /// @brief Parse standalone file_generator command-line arguments into @p option.
+    /// @return false when an argument is invalid or help is requested.
+    bool ParseGeneratorArgs(int argc, char** argv, GeneratorOption& option);
+
 
     class FileGenerator
     {
