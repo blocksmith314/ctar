@@ -682,7 +682,7 @@ namespace ctar
 
         const auto missing_magic = cli::detail::HasCtarMagic(missing_file);
         ASSERT_FALSE(missing_magic);
-        EXPECT_NE(missing_magic.error().message().find("failed to open for reading"), std::string::npos);
+        EXPECT_NE(missing_magic.error().message().find("fail to open"), std::string::npos);
 
         fs::remove(archive_file);
         fs::remove(plain_file);
@@ -884,8 +884,7 @@ namespace ctar
         ASSERT_TRUE(ParseArgs(args, opt));
         const Status status = cli::RunCommand(opt);
         ASSERT_FALSE(status);
-        EXPECT_NE(status.error().message().find("failed to open for reading"), std::string::npos)
-            << status.error().message();
+        EXPECT_NE(status.error().message().find("fail to open"), std::string::npos) << status.error().message();
         EXPECT_EQ(status.error().message().find("neither a directory"), std::string::npos)
             << status.error().message();
 

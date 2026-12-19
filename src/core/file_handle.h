@@ -21,6 +21,13 @@ namespace ctar
     };
 #endif
 
+    /// @brief Size and type information for an opened read file.
+    struct ReadFileInfo
+    {
+        uint64_t size = 0;
+        bool is_regular = false;
+    };
+
     class ReadFile
     {
     public:
@@ -36,6 +43,8 @@ namespace ctar
         virtual ResultStatus<size_t> RandomRead(uint64_t offset, size_t read_size, char* read_buffer) = 0;
         virtual ResultStatus<size_t> RandomReadV(const struct iovec* iov, int iov_cnt, uint64_t offset) = 0;
         virtual ResultStatus<size_t> GetFileSize() = 0;
+        /// @brief Return the opened file's size and whether it is a regular file.
+        virtual ResultStatus<ReadFileInfo> GetFileInfo() = 0;
     };
 
     class WriteFile
@@ -68,7 +77,9 @@ namespace ctar
         uint64_t inode = 0;
     };
 
-    ResultStatus<std::unique_ptr<ReadFile>> NewPosixReadFile(const std::string& file_name);
+    /// @brief Open @p file_name for reading.
+    /// @param non_blocking add O_NONBLOCK so opening a FIFO or device cannot block.
+    ResultStatus<std::unique_ptr<ReadFile>> NewPosixReadFile(const std::string& file_name, bool non_blocking = false);
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFile(const std::string& file_name, bool truncate = false);
     /// @brief Create a new file exclusively (O_CREAT | O_EXCL); fails if it exists.
     ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileExclusive(const std::string& file_name);
