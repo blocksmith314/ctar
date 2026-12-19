@@ -48,6 +48,27 @@ namespace ctar
                 type == static_cast<uint64_t>(CompressionType::kLZ4) ||
                 type == static_cast<uint64_t>(CompressionType::kLZ4HC);
         }
+
+        /// Read the final 4 bytes of the archive and verify the trailing magic number.
+        Status ValidateTrailingMagic(ReadFile& read_file, const uint64_t file_size, const std::string& pack_file_path)
+        {
+            char magic_bytes[sizeof(uint32_t)]{};
+            const uint64_t magic_offset = file_size - sizeof(kMagicNumber);
+            auto read_status = read_file.RandomRead(magic_offset, sizeof(magic_bytes), magic_bytes);
+            if (!read_status)
+            {
+                return error_io("fail to read trailing magic from {}", pack_file_path);
+            }
+            if (read_status.value() != sizeof(magic_bytes))
+            {
+                return error_corruption("corrupt archive '{}': trailing magic is truncated", pack_file_path);
+            }
+            if (DecodeFixed32(magic_bytes) != kMagicNumber)
+            {
+                return error_corruption("corrupt archive '{}': invalid trailing magic number", pack_file_path);
+            }
+            return {};
+        }
     } // namespace
 
 
@@ -1939,6 +1960,17 @@ namespace ctar
             {
                 return error_corruption("corrupt archive '{}': uncompressed metadata size mismatch", pack_file_path);
             }
+            const uint64_t expected_metadata_size = file_size - header.metadata_offset - sizeof(kMagicNumber);
+            if (header.metadata_compressed_size != expected_metadata_size)
+            {
+                return error_corruption(
+                    "corrupt archive '{}': metadata does not end at the trailing magic (gap {} bytes)", pack_file_path,
+                    expected_metadata_size - header.metadata_compressed_size);
+            }
+            if (auto magic_status = ValidateTrailingMagic(*read_file, file_size, pack_file_path); !magic_status)
+            {
+                return magic_status;
+            }
             legacy_layout_ = false;
             pack_file_header_ = header;
             file_data_offset_ = header.file_data_offset;
@@ -1968,6 +2000,10 @@ namespace ctar
             return error_corruption(
                 "archive '{}': legacy metadata size {} exceeds the configured limit {}", pack_file_path,
                 header.file_meta_size, max_metadata_size_);
+        }
+        if (auto magic_status = ValidateTrailingMagic(*read_file, file_size, pack_file_path); !magic_status)
+        {
+            return magic_status;
         }
         legacy_layout_ = true;
         pack_file_header_ = PackFileHeader{};
