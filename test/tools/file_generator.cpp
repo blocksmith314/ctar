@@ -177,6 +177,11 @@ namespace
                 {
                     return false;
                 }
+                if (options.bytes_per_line == 0)
+                {
+                    std::println(std::cerr, "--bytes-per-line must be greater than 0");
+                    return false;
+                }
             }
             else if (arg == "--random-seed")
             {
@@ -267,6 +272,31 @@ namespace ctar::test
                 w++;
             }
             return w;
+        }
+
+        bool ValidateRandomOptions(const GeneratorOption& option)
+        {
+            if (option.max_dir_depth == 0)
+            {
+                std::println(std::cerr, "max_dir_depth must be greater than 0");
+                return false;
+            }
+            if (option.min_file_size > option.max_file_size)
+            {
+                std::println(std::cerr, "min_file_size must not exceed max_file_size");
+                return false;
+            }
+            if (option.compressed_file_interval == 0)
+            {
+                std::println(std::cerr, "compressed_file_interval must be greater than 0");
+                return false;
+            }
+            if (option.create_zero_file && option.zero_file_interval == 0)
+            {
+                std::println(std::cerr, "zero_file_interval must be greater than 0 when create_zero_file is enabled");
+                return false;
+            }
+            return true;
         }
     } // namespace
 
@@ -460,9 +490,14 @@ namespace ctar::test
 
     bool FileGenerator::GeneratePresetFiles(const uint64_t bytes_per_file, const uint64_t bytes_per_line)
     {
-        uint64_t i = 0;
         total_file_size = 0;
         file_cnt = 0;
+        if (bytes_per_line == 0)
+        {
+            std::println(std::cerr, "bytes_per_line must be greater than 0");
+            return false;
+        }
+        uint64_t i = 0;
         for (const auto& file_name : preset_file_names_)
         {
             fs::path full_file_path = output_base_path_ / file_name;
@@ -512,6 +547,19 @@ namespace ctar::test
     {
         file_cnt = 0;
         total_file_size = 0;
+
+        if (!ValidateRandomOptions(option))
+        {
+            return false;
+        }
+        std::error_code directory_ec;
+        fs::create_directories(output_base_path_, directory_ec);
+        if (directory_ec)
+        {
+            std::println(std::cerr, "failed to create output directory '{}': {}", output_base_path_.string(),
+                         directory_ec.message());
+            return false;
+        }
 
         if (option.create_junk_file)
         {
