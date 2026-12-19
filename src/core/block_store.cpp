@@ -55,9 +55,13 @@ namespace ctar
             char magic_bytes[sizeof(uint32_t)]{};
             const uint64_t magic_offset = file_size - sizeof(kMagicNumber);
             auto read_status = read_file.RandomRead(magic_offset, sizeof(magic_bytes), magic_bytes);
-            if (!read_status || read_status.value() != sizeof(magic_bytes))
+            if (!read_status)
             {
                 return error_io("fail to read trailing magic from {}", pack_file_path);
+            }
+            if (read_status.value() != sizeof(magic_bytes))
+            {
+                return error_corruption("corrupt archive '{}': trailing magic is truncated", pack_file_path);
             }
             if (DecodeFixed32(magic_bytes) != kMagicNumber)
             {
