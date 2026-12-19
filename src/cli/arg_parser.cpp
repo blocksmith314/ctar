@@ -1,17 +1,13 @@
 #include <cctype>
-#include <cerrno>
-#include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <xxhash.h>
 
 #include "api/ctar.h"
 #include "src/cli/arg_parser.h"
+#include "src/core/file_handle.h"
 #include "src/utils/coding.h"
 #include "src/utils/tools.h"
 
@@ -165,46 +161,37 @@ namespace ctar::cli
     {
         ResultStatus<bool> HasCtarMagic(const std::filesystem::path& path)
         {
-            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-            if (fd < 0)
+            auto read_file_status = NewPosixReadFile(path.string(), /*non_blocking=*/true);
+            if (!read_file_status)
             {
-                return error_io("failed to open for reading: {}", std::strerror(errno));
+                return std::unexpected(read_file_status.error());
             }
-            struct stat file_stat{};
-            if (::fstat(fd, &file_stat) != 0)
+            auto& read_file = read_file_status.value();
+            auto is_regular_status = read_file->IsRegularFile();
+            if (!is_regular_status)
             {
-                const int stat_errno = errno;
-                ::close(fd);
-                return error_io("failed to stat: {}", std::strerror(stat_errno));
+                return std::unexpected(is_regular_status.error());
             }
-            if (!S_ISREG(file_stat.st_mode))
+            if (!is_regular_status.value())
             {
-                ::close(fd);
+                return false;
+            }
+            auto file_size_status = read_file->GetFileSize();
+            if (!file_size_status)
+            {
+                return std::unexpected(file_size_status.error());
+            }
+            if (file_size_status.value() < sizeof(uint32_t))
+            {
                 return false;
             }
             char magic_bytes[sizeof(uint32_t)]{};
-            size_t total_read = 0;
-            while (total_read < sizeof(magic_bytes))
+            auto read_status = read_file->RandomRead(0, sizeof(magic_bytes), magic_bytes);
+            if (!read_status)
             {
-                const ssize_t bytes_read = ::read(fd, magic_bytes + total_read, sizeof(magic_bytes) - total_read);
-                if (bytes_read < 0)
-                {
-                    if (errno == EINTR)
-                    {
-                        continue;
-                    }
-                    const int read_errno = errno;
-                    ::close(fd);
-                    return error_io("failed to read: {}", std::strerror(read_errno));
-                }
-                if (bytes_read == 0)
-                {
-                    break;
-                }
-                total_read += static_cast<size_t>(bytes_read);
+                return std::unexpected(read_status.error());
             }
-            ::close(fd);
-            if (total_read != sizeof(magic_bytes))
+            if (read_status.value() != sizeof(magic_bytes))
             {
                 return false;
             }

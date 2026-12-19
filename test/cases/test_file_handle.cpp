@@ -72,6 +72,44 @@ namespace ctar::test
         ASSERT_EQ(eof_ret.value(), 0U);
     }
 
+    TEST_F(PosixFileHandleTest, ReportsRegularFileAndSize)
+    {
+        auto write_result = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        ASSERT_TRUE(write_result);
+        constexpr std::string_view data = "regular file contents";
+        ASSERT_TRUE(write_result.value()->Write(data.size(), data.data()));
+        write_result.value().reset();
+
+        auto read_result = ctar::NewPosixReadFile(std::string(kTestFile));
+        ASSERT_TRUE(read_result);
+        auto is_regular = read_result.value()->IsRegularFile();
+        ASSERT_TRUE(is_regular) << is_regular.error().message();
+        EXPECT_TRUE(is_regular.value());
+        auto file_size = read_result.value()->GetFileSize();
+        ASSERT_TRUE(file_size) << file_size.error().message();
+        EXPECT_EQ(file_size.value(), data.size());
+    }
+
+    TEST_F(PosixFileHandleTest, NonBlockingReadReportsFifoAsNonRegular)
+    {
+        const fs::path dir = "tmp_file_handle_read_fifo_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path fifo = dir / "fifo";
+        ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+
+        // Without O_NONBLOCK this open would block until a writer appears.
+        ::alarm(10);
+        auto read_result = ctar::NewPosixReadFile(fifo.string(), true);
+        ::alarm(0);
+        ASSERT_TRUE(read_result) << read_result.error().message();
+        auto is_regular = read_result.value()->IsRegularFile();
+        ASSERT_TRUE(is_regular) << is_regular.error().message();
+        EXPECT_FALSE(is_regular.value());
+
+        fs::remove_all(dir);
+    }
+
     TEST_F(PosixFileHandleTest, RandomReadNoOffsetAdvance)
     {
         auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
