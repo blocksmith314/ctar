@@ -250,6 +250,7 @@ append_history() {
     mkdir -p "$(dirname "$history_file")"
     jq -cn \
         --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --arg dataset "$dataset" \
         --arg mode "$mode" \
         --arg current "$current_commit" \
         --arg ref "$ref" \
@@ -258,7 +259,7 @@ append_history() {
         --argjson threads "$threads" \
         --argjson pack "$pack_json" \
         --argjson unpack "$unpack_json" \
-        '{timestamp: $ts, mode: $mode, runs: $runs, threads: $threads, current: $current,
+        '{timestamp: $ts, dataset: $dataset, mode: $mode, runs: $runs, threads: $threads, current: $current,
           baseline_ref: $ref, baseline: $baseline, pack: $pack, unpack: $unpack}' \
         >> "$history_file"
 }
