@@ -1,13 +1,12 @@
 #include <algorithm>
+#include <cstring>
+#include <format>
 #include <fstream>
 #include <iostream>
+#include <print>
 #include <ranges>
 #include <string_view>
-#ifdef _WIN32
-#else
-#include <unistd.h>
-#endif
-#include <print>
+#include <unordered_set>
 #include <utility>
 
 #include "file_generator.h"
@@ -32,7 +31,7 @@ namespace
           --compress high|medium|none  file content entropy (default: none)
           --bytes-per-file <n>         preset file size (default: 60)
           --bytes-per-line <n>         preset bytes per line (default: 20)
-          --random-seed fixed|auto   set the seed of random (default: fixed)
+          --random-seed fixed|auto   set the seed of random (default: auto)
           -h, --help                   show help)";
         std::println(help_template, program_name);
     }
@@ -335,7 +334,7 @@ namespace ctar::test
 
         for (auto& top : top_nodes)
         {
-            const auto branch_max_depth = tree_depth_dist((*gen_));
+            const auto branch_max_depth = tree_depth_dist(gen_);
             dir_pool.push_back(top);
 
             std::vector<fs::path> current_level;
@@ -347,7 +346,7 @@ namespace ctar::test
                 next_level.clear();
                 for (const auto& parent_dir : current_level)
                 {
-                    const uint64_t sub_count = sub_dir_cnt_dist(*gen_);
+                    const uint64_t sub_count = sub_dir_cnt_dist(gen_);
                     for (uint64_t seq = 0; seq < sub_count; ++seq)
                     {
                         fs::path child = parent_dir / std::format("level{}_{}", sub_depth + 1, seq);
@@ -372,52 +371,44 @@ namespace ctar::test
 
 
     FileGenerator::FileGenerator(fs::path base_path, const RandomSeedMode random_seed_mode) :
-        output_base_path_(std::move(base_path))
+        output_base_path_(std::move(base_path)),
+        gen_(random_seed_mode == RandomSeedMode::FIXED ? 0x123456789ABCDEF0ULL : static_cast<uint64_t>(rd_()))
     {
-        if (random_seed_mode == RandomSeedMode::FIXED)
-        {
-            // Fixed seed for deterministic benchmark test data.
-            // Predictable sequence is intentional for reproducible tests.
-            constexpr uint64_t fixed_seed = 0x123456789ABCDEF0ULL;
-            gen_.emplace(fixed_seed);
-        }
-        else
-        {
-            gen_.emplace(rd_());
-        }
+        // Fixed seed for deterministic benchmark test data; AUTO draws a new seed.
     }
 
     std::vector<std::string> FileGenerator::GetPresetDirs() const
     {
-        std::unordered_set<std::string> dir_set;
+        std::vector<std::string> dirs;
+        std::unordered_set<std::string> seen_dirs;
         for (const auto& filepath : preset_file_names_)
         {
-            fs::path p(filepath);
-            if (auto dir_path = p.parent_path(); !dir_path.empty())
+            const fs::path file_path(filepath);
+            const fs::path dir_path = file_path.parent_path();
+            if (dir_path.empty())
             {
-                dir_set.insert((output_base_path_ / dir_path).string());
+                continue;
+            }
+            std::string dir_string = (output_base_path_ / dir_path).string();
+            if (seen_dirs.insert(dir_string).second)
+            {
+                dirs.push_back(std::move(dir_string));
             }
         }
-        return {dir_set.begin(), dir_set.end()};
+        return dirs;
     }
 
     bool FileGenerator::WriteRandomFile(const fs::path& file_path, const uint64_t file_size,
                                         const CompressLevel compress_level) const
     {
-        if (!gen_.has_value())
-        {
-            std::println(std::cerr,"random generator not initialized");
-            return false;
-        }
-
         auto fill_random_data = [this](char* buf, const size_t buf_len)
         {
             size_t j = 0;
             while (j < buf_len)
             {
-                uint64_t v = (*gen_)();
+                uint64_t random_word = gen_();
                 const size_t rem = std::min(sizeof(uint64_t), buf_len - j);
-                std::memcpy(buf + j, &v, rem);
+                std::memcpy(buf + j, &random_word, rem);
                 j += rem;
             }
         };
@@ -440,7 +431,7 @@ namespace ctar::test
                 std::ranges::fill(buf, buf + len, 'A');
                 for (uint64_t j = 0; j < len; j += 256)
                 {
-                    buf[j] = static_cast<char>((*gen_)() & 0xFFU);
+                    buf[j] = static_cast<char>(gen_() & 0xFFU);
                 }
                 break;
             case CompressLevel::MediumCompress:
@@ -592,12 +583,13 @@ namespace ctar::test
 
         for (uint64_t i = 0; i < option.file_count; ++i)
         {
-            const auto& target_dir = dir_pool[dir_choose(*gen_)];
-            // generator a .tar file every option.special_file_interval files
-            std::string_view file_type = (i % option.compressed_file_interval == 0) ? kCompressedFileSuffix : kNormalFileSuffix;
+            const auto& target_dir = dir_pool[dir_choose(gen_)];
+            // Use the already-compressed .rar suffix every compressed_file_interval files.
+            std::string_view file_type =
+                (i % option.compressed_file_interval == 0) ? kCompressedFileSuffix : kNormalFileSuffix;
             auto file_path = target_dir / std::format("rand_file_{:0{}}.{}", i, digits, file_type);
-            uint64_t file_size = file_size_dist(*gen_);
-            // if enable to create generator zero file, generator every option.special_file_interval files
+            uint64_t file_size = file_size_dist(gen_);
+            // Create a zero-sized file every zero_file_interval files when enabled.
             if (option.create_zero_file && (i % option.zero_file_interval) == 0)
             {
                 file_size = 0;

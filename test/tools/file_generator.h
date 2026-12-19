@@ -1,11 +1,13 @@
 #ifndef CTAR_FILE_GENERATOR_H
 #define CTAR_FILE_GENERATOR_H
+#include <array>
 #include <charconv>
-#include <cstring>
+#include <cstdint>
 #include <filesystem>
 #include <random>
 #include <string>
-#include <unordered_set>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 
@@ -13,7 +15,9 @@ namespace ctar::test
 {
     namespace fs = std::filesystem;
 
-    static const std::unordered_set<std::string> junk_files = {".DS_Store", "._.DS_Store"};
+    /// Kept in sync with ctar::junk_files in src/utils/serialize_helper.h;
+    /// file_generator stays standalone and deliberately avoids depending on src/.
+    inline constexpr std::array<std::string_view, 2> junk_files = {".DS_Store", "._.DS_Store"};
 
     enum class CompressLevel
     {
@@ -48,8 +52,9 @@ namespace ctar::test
         bool create_junk_file = false;
         bool create_zero_file = false;
 
-        // File count interval for zero-sized files.
-        // File count interval for tar file
+        // Every zero_file_interval files, create a zero-sized file when
+        // create_zero_file is enabled; every compressed_file_interval files,
+        // use the already-compressed .rar suffix.
         uint32_t zero_file_interval = 20;
         uint32_t compressed_file_interval = 25;
 
@@ -75,14 +80,9 @@ namespace ctar::test
     {
     private:
         fs::path output_base_path_;
-        mutable std::optional<std::mt19937_64> gen_;
+        mutable std::mt19937_64 gen_;
         inline static std::random_device rd_;
 
-        std::uniform_int_distribution<std::uint8_t> byte_dist_;
-        std::uniform_int_distribution<uint64_t> depth_dist_;
-        std::uniform_int_distribution<uint64_t> file_size_dist_;
-        std::uniform_int_distribution<uint64_t> dir_rand_{0, 8};
-        std::uniform_int_distribution<uint64_t> first_dir_selector_;
         static constexpr uint64_t kChunkSize = 4096;
         static constexpr uint64_t kJunkFileSize = 512;
 

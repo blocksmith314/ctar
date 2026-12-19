@@ -3,6 +3,8 @@
 #include <fstream>
 #include <numeric>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "src/utils/serialize_helper.h"
@@ -183,6 +185,28 @@ namespace ctar
         ASSERT_TRUE(test::ParseGeneratorArgs(5, argv, option));
         EXPECT_FALSE(option.random_mode);
         EXPECT_EQ(option.bytes_per_line, 16U);
+    }
+
+    TEST_F(FileGeneratorTest, PresetDirsFollowPresetOrder)
+    {
+        test::FileGenerator generator(test_root_path);
+        const std::vector<std::string> expected_dirs = {
+            (test_root_path / "log").string(),
+            (test_root_path / "config" / "device").string(),
+            (test_root_path / "config" / "network").string(),
+            (test_root_path / "resource" / "bin").string(),
+            (test_root_path / "media" / "sensor" / "1").string(),
+        };
+        EXPECT_EQ(generator.GetPresetDirs(), expected_dirs);
+    }
+
+    TEST_F(FileGeneratorTest, JunkFilesMatchLibraryList)
+    {
+        ASSERT_EQ(test::junk_files.size(), ctar::junk_files.size());
+        for (const std::string_view junk_name : test::junk_files)
+        {
+            EXPECT_NE(std::ranges::find(ctar::junk_files, junk_name), ctar::junk_files.end()) << junk_name;
+        }
     }
 
     TEST_F(FileGeneratorTest, GenerateRandomFilesWithFirstLevelDir)
