@@ -517,6 +517,74 @@ namespace ctar
         fixture.Cleanup();
     }
 
+    TEST(MalformedArchive, RejectsInvalidTrailingMagic)
+    {
+        MalformedArchiveFixture fixture;
+        fixture.Create();
+        std::string bytes = fixture.Bytes();
+        ASSERT_GE(bytes.size(), sizeof(kMagicNumber));
+        const uint32_t invalid_magic = kMagicNumber ^ 0xFFFFFFFFU;
+        std::memcpy(bytes.data() + bytes.size() - sizeof(kMagicNumber), &invalid_magic, sizeof(invalid_magic));
+
+        const Status status = fixture.Unpack(bytes);
+        ASSERT_FALSE(status);
+        EXPECT_EQ(status.error().type(), ErrorType::kCorruption);
+        EXPECT_NE(status.error().message().find("trailing magic"), std::string::npos) << status.error().message();
+        fixture.Cleanup();
+    }
+
+    TEST(MalformedArchive, RejectsTrailingGapBeforeMagic)
+    {
+        MalformedArchiveFixture fixture;
+        fixture.Create();
+        std::string bytes = fixture.Bytes();
+        const size_t original_size = bytes.size();
+        // Insert a gap between metadata and the trailing magic, then update the
+        // header size so the layout check is what rejects the archive.
+        bytes.insert(bytes.size() - sizeof(kMagicNumber), sizeof(uint32_t), '\0');
+        ASSERT_EQ(bytes.size(), original_size + sizeof(uint32_t));
+        constexpr size_t kPackFileSizeOffset = 32;
+        WriteU64At(bytes, kPackFileSizeOffset, bytes.size());
+
+        const Status status = fixture.Unpack(bytes);
+        ASSERT_FALSE(status);
+        EXPECT_EQ(status.error().type(), ErrorType::kCorruption);
+        EXPECT_NE(status.error().message().find("metadata does not end at the trailing magic"), std::string::npos)
+            << status.error().message();
+        fixture.Cleanup();
+    }
+
+    TEST(MalformedArchive, LegacyHeaderRejectsInvalidTrailingMagic)
+    {
+        const fs::path archive{"legacy_trailing_magic_test.ctar"};
+        const auto make_legacy_header = [](const uint32_t trailing_magic) -> std::string
+        {
+            std::string bytes;
+            PutFixed32(&bytes, kMagicNumber);
+            PutFixed32(&bytes, Version{1, 0, 0}.Encode());
+            PutFixed64(&bytes, 0);
+            PutFixed32(&bytes, trailing_magic);
+            return bytes;
+        };
+
+        WriteWholeFile(archive.string(), make_legacy_header(kMagicNumber));
+        {
+            BlockStore store;
+            const Status status = store.ReadPackHeaderOnly(archive.string());
+            ASSERT_TRUE(status) << status.error().message();
+        }
+
+        WriteWholeFile(archive.string(), make_legacy_header(kMagicNumber ^ 0xFFFFFFFFU));
+        {
+            BlockStore store;
+            const Status status = store.ReadPackHeaderOnly(archive.string());
+            ASSERT_FALSE(status);
+            EXPECT_EQ(status.error().type(), ErrorType::kCorruption);
+            EXPECT_NE(status.error().message().find("trailing magic"), std::string::npos) << status.error().message();
+        }
+        fs::remove(archive);
+    }
+
     TEST(MalformedArchive, SurvivesRandomMetadataMutations)
     {
         MalformedArchiveFixture fixture;
