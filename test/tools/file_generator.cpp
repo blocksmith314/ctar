@@ -36,7 +36,11 @@ namespace
           -h, --help                   show help)";
         std::println(help_template, program_name);
     }
+} // namespace
+#endif
 
+namespace
+{
     bool ParseCompressLevel(const std::string_view text, ctar::test::CompressLevel& level)
     {
         if (text == "high")
@@ -205,6 +209,12 @@ namespace
     }
 } // namespace
 
+namespace ctar::test
+{
+    bool ParseGeneratorArgs(int argc, char** argv, GeneratorOption& options) { return ParseArgs(argc, argv, options); }
+} // namespace ctar::test
+
+#ifdef FILE_GENERATOR_STANDALONE
 int main(int argc, char** argv)
 {
     ctar::test::GeneratorOption options;
@@ -213,7 +223,7 @@ int main(int argc, char** argv)
         PrintUsage(argv[0]);
         return 0;
     }
-    if (!ParseArgs(argc, argv, options))
+    if (!ctar::test::ParseGeneratorArgs(argc, argv, options))
     {
         PrintUsage(argv[0]);
         return 1;

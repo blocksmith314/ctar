@@ -158,6 +158,33 @@ namespace ctar
         EXPECT_EQ(file_count, option.file_count);
     }
 
+    TEST(FileGeneratorArgParserTest, RejectsZeroBytesPerLine)
+    {
+        test::GeneratorOption option;
+        char program_name[] = "file_generator";
+        char mode_flag[] = "--mode";
+        char preset_mode[] = "preset";
+        char bytes_per_line_flag[] = "--bytes-per-line";
+        char zero_value[] = "0";
+        char* argv[] = {program_name, mode_flag, preset_mode, bytes_per_line_flag, zero_value, nullptr};
+        EXPECT_FALSE(test::ParseGeneratorArgs(5, argv, option));
+        EXPECT_EQ(option.bytes_per_line, 0U);
+    }
+
+    TEST(FileGeneratorArgParserTest, ParsesPresetOptions)
+    {
+        test::GeneratorOption option;
+        char program_name[] = "file_generator";
+        char mode_flag[] = "--mode";
+        char preset_mode[] = "preset";
+        char bytes_per_line_flag[] = "--bytes-per-line";
+        char line_bytes[] = "16";
+        char* argv[] = {program_name, mode_flag, preset_mode, bytes_per_line_flag, line_bytes, nullptr};
+        ASSERT_TRUE(test::ParseGeneratorArgs(5, argv, option));
+        EXPECT_FALSE(option.random_mode);
+        EXPECT_EQ(option.bytes_per_line, 16U);
+    }
+
     TEST_F(FileGeneratorTest, GenerateRandomFilesWithFirstLevelDir)
     {
         test::FileGenerator gen(test_root_path);
