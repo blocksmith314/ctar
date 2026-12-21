@@ -172,25 +172,36 @@ namespace ctar::cli
             {
                 return std::unexpected(file_info_status.error());
             }
-            if (!file_info_status.value().is_regular)
+            const ReadFileInfo file_info = file_info_status.value();
+            if (!file_info.is_regular || file_info.size < 2 * sizeof(uint32_t))
             {
                 return false;
             }
-            if (file_info_status.value().size < sizeof(uint32_t))
+            char head_magic[sizeof(uint32_t)]{};
+            auto head_status = read_file->RandomRead(0, sizeof(head_magic), head_magic);
+            if (!head_status)
+            {
+                return std::unexpected(head_status.error());
+            }
+            if (head_status.value() != sizeof(head_magic))
             {
                 return false;
             }
-            char magic_bytes[sizeof(uint32_t)]{};
-            auto read_status = read_file->RandomRead(0, sizeof(magic_bytes), magic_bytes);
-            if (!read_status)
-            {
-                return std::unexpected(read_status.error());
-            }
-            if (read_status.value() != sizeof(magic_bytes))
+            if (DecodeFixed32(head_magic) != kMagicNumber)
             {
                 return false;
             }
-            return DecodeFixed32(magic_bytes) == kMagicNumber;
+            char tail_magic[sizeof(uint32_t)]{};
+            auto tail_status = read_file->RandomRead(file_info.size - sizeof(uint32_t), sizeof(tail_magic), tail_magic);
+            if (!tail_status)
+            {
+                return std::unexpected(tail_status.error());
+            }
+            if (tail_status.value() != sizeof(tail_magic))
+            {
+                return false;
+            }
+            return DecodeFixed32(tail_magic) == kMagicNumber;
         }
     } // namespace detail
 

@@ -651,12 +651,29 @@ namespace ctar
     TEST(HasCtarMagicTest, ReadsMagicOnlyFromRegularFiles)
     {
         const fs::path archive_file{"has_ctar_magic_archive_test"};
+        const fs::path minimal_file{"has_ctar_magic_minimal_test"};
+        const fs::path head_only_file{"has_ctar_magic_head_only_test"};
+        const fs::path tail_only_file{"has_ctar_magic_tail_only_test"};
         const fs::path plain_file{"has_ctar_magic_plain_test"};
         const fs::path short_file{"has_ctar_magic_short_test"};
+        const fs::path four_byte_file{"has_ctar_magic_four_byte_test"};
+        const fs::path seven_byte_file{"has_ctar_magic_seven_byte_test"};
         const fs::path missing_file{"has_ctar_magic_missing_test"};
         {
             std::ofstream output(archive_file, std::ios::binary);
-            output << "CTAR";
+            output << "CTAR" << "payload" << "CTAR";
+        }
+        {
+            std::ofstream output(minimal_file, std::ios::binary);
+            output << "CTARCTAR";
+        }
+        {
+            std::ofstream output(head_only_file, std::ios::binary);
+            output << "CTAR" << "payload";
+        }
+        {
+            std::ofstream output(tail_only_file, std::ios::binary);
+            output << "payload" << "CTAR";
         }
         {
             std::ofstream output(plain_file, std::ios::binary);
@@ -666,27 +683,44 @@ namespace ctar
             std::ofstream output(short_file, std::ios::binary);
             output << "CTA";
         }
+        {
+            std::ofstream output(four_byte_file, std::ios::binary);
+            output << "CTAR";
+        }
+        {
+            std::ofstream output(seven_byte_file, std::ios::binary);
+            output << "CTARXYZ";
+        }
         fs::remove(missing_file);
 
         const auto archive_magic = cli::detail::HasCtarMagic(archive_file);
         ASSERT_TRUE(archive_magic);
         EXPECT_TRUE(archive_magic.value());
 
-        const auto plain_magic = cli::detail::HasCtarMagic(plain_file);
-        ASSERT_TRUE(plain_magic);
-        EXPECT_FALSE(plain_magic.value());
+        const auto minimal_magic = cli::detail::HasCtarMagic(minimal_file);
+        ASSERT_TRUE(minimal_magic);
+        EXPECT_TRUE(minimal_magic.value());
 
-        const auto short_magic = cli::detail::HasCtarMagic(short_file);
-        ASSERT_TRUE(short_magic);
-        EXPECT_FALSE(short_magic.value());
+        for (const fs::path& non_archive :
+             {head_only_file, tail_only_file, plain_file, short_file, four_byte_file, seven_byte_file})
+        {
+            const auto non_archive_magic = cli::detail::HasCtarMagic(non_archive);
+            ASSERT_TRUE(non_archive_magic) << non_archive;
+            EXPECT_FALSE(non_archive_magic.value()) << non_archive;
+        }
 
         const auto missing_magic = cli::detail::HasCtarMagic(missing_file);
         ASSERT_FALSE(missing_magic);
         EXPECT_NE(missing_magic.error().message().find("fail to open"), std::string::npos);
 
         fs::remove(archive_file);
+        fs::remove(minimal_file);
+        fs::remove(head_only_file);
+        fs::remove(tail_only_file);
         fs::remove(plain_file);
         fs::remove(short_file);
+        fs::remove(four_byte_file);
+        fs::remove(seven_byte_file);
     }
 
     TEST(HasCtarMagicTest, RejectsFifoWithoutBlocking)

@@ -92,10 +92,10 @@ namespace ctar::cli
 
     namespace detail
     {
-        /// @brief Probe whether @p path is a regular file that starts with the ctar
-        /// magic number. Returns true for a ctar archive, false for a readable
-        /// non-archive or non-regular file, and an error when the file cannot be
-        /// opened, inspected or read.
+        /// @brief Probe whether @p path is a regular file whose first and last
+        /// four bytes are the ctar magic number. Returns true for a ctar archive,
+        /// false for a readable non-archive or non-regular file, and an error
+        /// when the file cannot be opened, inspected or read.
         ResultStatus<bool> HasCtarMagic(const std::filesystem::path& path);
     } // namespace detail
 
