@@ -1720,6 +1720,36 @@ namespace ctar
                 }
             }
         }
+
+        /// Clean up preflight-created files on failure or exception; Release() on success.
+        class CreatedFilesCleanupGuard
+        {
+        public:
+            CreatedFilesCleanupGuard(const int unpack_root_fd, const fs::path& out_root,
+                                     const std::vector<PreflightCreatedFile>& created_files) noexcept :
+                unpack_root_fd_(unpack_root_fd), out_root_(out_root), created_files_(created_files)
+            {
+            }
+
+            CreatedFilesCleanupGuard(const CreatedFilesCleanupGuard&) = delete;
+            CreatedFilesCleanupGuard& operator=(const CreatedFilesCleanupGuard&) = delete;
+
+            ~CreatedFilesCleanupGuard() noexcept
+            {
+                if (armed_)
+                {
+                    RemovePreflightCreatedFiles(unpack_root_fd_, out_root_, created_files_);
+                }
+            }
+
+            void Release() noexcept { armed_ = false; }
+
+        private:
+            int unpack_root_fd_;
+            const fs::path& out_root_;
+            const std::vector<PreflightCreatedFile>& created_files_;
+            bool armed_ = true;
+        };
     } // namespace
 
     Status BlockStore::CheckOutputFileIdentityCollisions()
@@ -1731,6 +1761,7 @@ namespace ctar
         }
         std::map<InodeIdentity, std::string> file_identities;
         std::vector<PreflightCreatedFile> created_files;
+        CreatedFilesCleanupGuard created_files_guard(unpack_root_fd_, out_root, created_files);
         const auto run_preflight = [&]() -> Status
         {
             for (const DataBlockMeta& block_meta : data_block_metas_)
@@ -1791,19 +1822,10 @@ namespace ctar
             return {};
         };
 
-        Status preflight_status;
-        try
+        Status preflight_status = run_preflight();
+        if (preflight_status)
         {
-            preflight_status = run_preflight();
-        }
-        catch (...)
-        {
-            RemovePreflightCreatedFiles(unpack_root_fd_, out_root, created_files);
-            throw;
-        }
-        if (!preflight_status)
-        {
-            RemovePreflightCreatedFiles(unpack_root_fd_, out_root, created_files);
+            created_files_guard.Release();
         }
         return preflight_status;
     }
