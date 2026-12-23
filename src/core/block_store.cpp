@@ -114,45 +114,6 @@ namespace ctar
 
     namespace
     {
-        /// Owns a file descriptor and makes it move-only so it can be returned
-        /// through ResultStatus.
-        class UniqueFd
-        {
-        public:
-            UniqueFd() = default;
-            explicit UniqueFd(const int fd) noexcept : fd_(fd) {}
-            ~UniqueFd() { Reset(); }
-
-            UniqueFd(const UniqueFd&) = delete;
-            UniqueFd& operator=(const UniqueFd&) = delete;
-            UniqueFd(UniqueFd&& other) noexcept : fd_(other.fd_) { other.fd_ = -1; }
-            UniqueFd& operator=(UniqueFd&& other) noexcept
-            {
-                if (this != &other)
-                {
-                    Reset();
-                    fd_ = other.fd_;
-                    other.fd_ = -1;
-                }
-                return *this;
-            }
-
-            [[nodiscard]] int Get() const noexcept { return fd_; }
-            [[nodiscard]] bool IsValid() const noexcept { return fd_ >= 0; }
-
-            void Reset(const int fd = -1) noexcept
-            {
-                if (fd_ >= 0)
-                {
-                    ::close(fd_);
-                }
-                fd_ = fd;
-            }
-
-        private:
-            int fd_ = -1;
-        };
-
         /// Validate an archive-stored path and split it into single components.
         /// relative_path() drops a leading root, so an absolute path recorded by the
         /// archive still lands inside the output directory.
@@ -217,9 +178,9 @@ namespace ctar
 
         /// Open the output root. This path comes from the user, not from the archive,
         /// so it may be reached through a symlink (for example /tmp on macOS).
-        ResultStatus<UniqueFd> OpenOutputRoot(const fs::path& root)
+        ResultStatus<detail::FdGuard> OpenOutputRoot(const fs::path& root)
         {
-            UniqueFd fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            detail::FdGuard fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
             if (!fd.IsValid())
             {
                 return error_io("failed to open output directory '{}': {}", root.string(), strerror(errno));
@@ -264,9 +225,9 @@ namespace ctar
         /// Open one directory component without following symlinks. When
         /// @p create_missing is true, ENOENT creates it with mkdirat() and records
         /// @p display in @p created.
-        ResultStatus<UniqueFd> OpenDirectoryComponent(const int parent_fd, const std::string& name,
-                                                      const bool create_missing, const fs::path& display,
-                                                      std::vector<fs::path>* created)
+        ResultStatus<detail::FdGuard> OpenDirectoryComponent(const int parent_fd, const std::string& name,
+                                                             const bool create_missing, const fs::path& display,
+                                                             std::vector<fs::path>* created)
         {
             int fd = ::openat(parent_fd, name.c_str(), kDirectoryOpenFlags | O_NOFOLLOW | O_CLOEXEC);
             if (fd < 0 && errno == ENOENT && create_missing)
@@ -293,17 +254,18 @@ namespace ctar
                 }
                 return error_io("failed to open directory '{}': {}", display.string(), strerror(open_errno));
             }
-            return {UniqueFd(fd)};
+            return {detail::FdGuard(fd)};
         }
 
         /// Open @p components below @p root_fd without following symlinks. When
         /// @p create_missing is true, missing components are created with mkdirat()
         /// and their full display paths are appended to @p created.
-        ResultStatus<UniqueFd> OpenDirectoryNoFollow(const int root_fd, const std::vector<std::string>& components,
-                                                     const bool create_missing, std::vector<fs::path>* created,
-                                                     const fs::path& display_root)
+        ResultStatus<detail::FdGuard> OpenDirectoryNoFollow(const int root_fd,
+                                                            const std::vector<std::string>& components,
+                                                            const bool create_missing, std::vector<fs::path>* created,
+                                                            const fs::path& display_root)
         {
-            UniqueFd current(::fcntl(root_fd, F_DUPFD_CLOEXEC, 0));
+            detail::FdGuard current(::fcntl(root_fd, F_DUPFD_CLOEXEC, 0));
             if (!current.IsValid())
             {
                 return error_io("failed to duplicate output directory handle: {}", strerror(errno));
@@ -1620,7 +1582,7 @@ namespace ctar
         }
         std::sort(dir_paths.begin(), dir_paths.end());
 
-        std::vector<UniqueFd> open_fds;
+        std::vector<detail::FdGuard> open_fds;
         std::vector<std::string> opened_components;
         std::vector<fs::path> opened_display;
         std::map<InodeIdentity, std::string> directory_identities;
@@ -2330,8 +2292,8 @@ namespace ctar
         // parent and open that exact inode with O_NOFOLLOW, so the rollback never has
         // to reopen the root path. An existing root may itself be reached through a
         // symlink (for example /tmp on macOS).
-        UniqueFd root_fd;
-        UniqueFd root_parent_fd;
+        detail::FdGuard root_fd;
+        detail::FdGuard root_parent_fd;
         std::string root_name;
         if (target_missing)
         {
@@ -2347,7 +2309,7 @@ namespace ctar
                 return error_io("failed to create output directory parent '{}': {}",
                                 parts.value().parent.string(), parent_ec.message());
             }
-            UniqueFd parent(::open(parts.value().parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            detail::FdGuard parent(::open(parts.value().parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
             if (!parent.IsValid())
             {
                 return error_io("failed to open output directory parent '{}': {}",
@@ -2357,8 +2319,8 @@ namespace ctar
             {
                 return error_io("failed to create output directory '{}': {}", out_root.string(), strerror(errno));
             }
-            UniqueFd created(::openat(parent.Get(), parts.value().name.c_str(),
-                                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            detail::FdGuard created(::openat(parent.Get(), parts.value().name.c_str(),
+                                             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
             if (!created.IsValid())
             {
                 // The empty directory was created, but it cannot be opened. Do not
