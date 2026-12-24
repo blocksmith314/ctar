@@ -67,7 +67,7 @@ namespace ctar
     {
         using return_type = std::invoke_result_t<std::decay_t<F>&&, std::decay_t<Args>&&...>;
         auto task = std::make_shared<std::packaged_task<return_type()>>(
-            [f = std::forward<F>(f), args = std::make_tuple(std::forward<Args>(args)...)]() mutable
+            [f = std::forward<F>(f), args = std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...)]() mutable
             { return std::apply(std::forward<decltype(f)>(f), std::forward<decltype(args)>(args)); });
 
         std::future res = task->get_future();

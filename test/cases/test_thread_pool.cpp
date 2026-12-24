@@ -1,3 +1,4 @@
+#include <functional>
 #include <future>
 #include <type_traits>
 
@@ -17,6 +18,12 @@ namespace ctar
     {
         int operator()(int&) { return 1; }
         long operator()(int&&) { return 2; }
+    };
+
+    struct ReferenceWrapperCallable
+    {
+        int operator()(std::reference_wrapper<int>) { return 1; }
+        long operator()(int&) { return 2; }
     };
 
     TEST(ThreadPoolTest, ZeroThreads) { EXPECT_THROW(ctar::thread_pool pool(0), std::invalid_argument); }
@@ -116,6 +123,18 @@ namespace ctar
 
         static_assert(std::is_same_v<decltype(future_result), std::future<long>>);
         EXPECT_EQ(future_result.get(), 2L);
+        EXPECT_EQ(argument, 0);
+    }
+
+    TEST(ThreadPoolTest, StoresReferenceWrapperArgumentAsReferenceWrapper)
+    {
+        ctar::thread_pool pool(1);
+        int argument = 0;
+
+        auto future_result = pool.submit(ReferenceWrapperCallable{}, std::ref(argument));
+
+        static_assert(std::is_same_v<decltype(future_result), std::future<int>>);
+        EXPECT_EQ(future_result.get(), 1);
         EXPECT_EQ(argument, 0);
     }
 
