@@ -15,40 +15,6 @@ namespace ctar
 
     namespace
     {
-        struct FdGuard
-        {
-            int fd = -1;
-            FdGuard() = default;
-            explicit FdGuard(int fd) : fd(fd) {}
-
-            FdGuard(FdGuard&& other) noexcept : fd(other.fd) { other.fd = -1; }
-
-            FdGuard& operator=(FdGuard&& other) noexcept
-            {
-                if (this != &other)
-                {
-                    if (fd >= 0)
-                    {
-                        ::close(fd);
-                    }
-                    fd = other.fd;
-                    other.fd = -1;
-                }
-                return *this;
-            }
-
-            FdGuard(const FdGuard&) = delete;
-            FdGuard& operator=(const FdGuard&) = delete;
-
-            ~FdGuard()
-            {
-                if (fd >= 0)
-                {
-                    ::close(fd);
-                }
-            }
-        };
-
         inline bool SyncFd(int fd)
         {
 #ifdef __APPLE__
@@ -262,9 +228,9 @@ namespace ctar
     {
     public:
         std::string file_name_;
-        FdGuard fd_guard_{};
+        detail::FdGuard fd_guard_{};
 
-        PosixReadFile(std::string file_name, FdGuard fd_guard) :
+        PosixReadFile(std::string file_name, detail::FdGuard fd_guard) :
             file_name_(std::move(file_name)), fd_guard_(std::move(fd_guard))
         {
         }
@@ -277,10 +243,10 @@ namespace ctar
                 return 0;
             if (!read_buffer)
                 return error_run_time("null buffer");
-            if (fd_guard_.fd < 0)
+            if (!fd_guard_.IsValid())
                 return error_run_time("file not open");
 
-            return detail::ReadAll(fd_guard_.fd, file_name_, 0, false, read_size, read_buffer);
+            return detail::ReadAll(fd_guard_.Get(), file_name_, 0, false, read_size, read_buffer);
         }
 
         ResultStatus<size_t> RandomRead(uint64_t offset, size_t read_size, char* read_buffer) override
@@ -289,21 +255,21 @@ namespace ctar
                 return 0;
             if (!read_buffer)
                 return error_run_time("null buffer");
-            if (fd_guard_.fd < 0)
+            if (!fd_guard_.IsValid())
                 return error_run_time("file not open");
 
-            return detail::ReadAll(fd_guard_.fd, file_name_, offset, true, read_size, read_buffer);
+            return detail::ReadAll(fd_guard_.Get(), file_name_, offset, true, read_size, read_buffer);
         }
 
         ResultStatus<size_t> RandomReadV(const struct iovec* iov, int iov_cnt, uint64_t offset) override
         {
             if (iov == nullptr || iov_cnt <= 0)
                 return error_run_time("invalid iov argument");
-            if (fd_guard_.fd < 0)
+            if (!fd_guard_.IsValid())
                 return error_run_time("file not open");
 
             std::vector<struct iovec> tmp_iov(iov, iov + iov_cnt);
-            return detail::PreadvAll(fd_guard_.fd, file_name_, tmp_iov, offset);
+            return detail::PreadvAll(fd_guard_.Get(), file_name_, tmp_iov, offset);
         }
 
         ResultStatus<size_t> GetFileSize() override
@@ -319,7 +285,7 @@ namespace ctar
         ResultStatus<ReadFileInfo> GetFileInfo() override
         {
             struct stat file_stat{};
-            if (::fstat(fd_guard_.fd, &file_stat) != 0)
+            if (::fstat(fd_guard_.Get(), &file_stat) != 0)
             {
                 return error_io("fstat {} failed: {}", file_name_, strerror(errno));
             }
@@ -331,9 +297,9 @@ namespace ctar
     {
     public:
         std::string file_name_;
-        FdGuard fd_guard_;
+        detail::FdGuard fd_guard_;
 
-        PosixWriteFile(std::string file_name, FdGuard fd_guard) :
+        PosixWriteFile(std::string file_name, detail::FdGuard fd_guard) :
             file_name_(std::move(file_name)), fd_guard_(std::move(fd_guard))
         {
         }
@@ -345,7 +311,7 @@ namespace ctar
                 return {};
             if (!write_buffer)
                 return error_run_time("null buffer");
-            if (fd_guard_.fd < 0)
+            if (!fd_guard_.IsValid())
                 return error_run_time("file not open");
 
             const char* ptr = write_buffer;
@@ -356,7 +322,7 @@ namespace ctar
                 ssize_t ret;
                 do
                 {
-                    ret = ::write(fd_guard_.fd, ptr, want);
+                    ret = ::write(fd_guard_.Get(), ptr, want);
                 }
                 while (ret == -1 && errno == EINTR);
 
@@ -380,7 +346,7 @@ namespace ctar
                 return {};
             if (!write_buffer)
                 return error_run_time("null buffer");
-            if (fd_guard_.fd < 0)
+            if (!fd_guard_.IsValid())
                 return error_run_time("file not open");
 
             const char* ptr = write_buffer;
@@ -392,7 +358,7 @@ namespace ctar
                 ssize_t ret;
                 do
                 {
-                    ret = ::pwrite(fd_guard_.fd, ptr, want, static_cast<off_t>(off));
+                    ret = ::pwrite(fd_guard_.Get(), ptr, want, static_cast<off_t>(off));
                 }
                 while (ret == -1 && errno == EINTR);
 
@@ -415,16 +381,16 @@ namespace ctar
         {
             if (iov == nullptr || iov_cnt <= 0)
                 return error_run_time("invalid iov argument");
-            if (fd_guard_.fd < 0)
+            if (!fd_guard_.IsValid())
                 return error_run_time("file not open");
 
             std::vector<struct iovec> tmp_iov(iov, iov + iov_cnt);
-            return detail::PwritevAll(fd_guard_.fd, file_name_, tmp_iov, offset);
+            return detail::PwritevAll(fd_guard_.Get(), file_name_, tmp_iov, offset);
         }
 
         Status Sync() override
         {
-            if (!SyncFd(fd_guard_.fd))
+            if (!SyncFd(fd_guard_.Get()))
             {
                 return error_io("fail to sync {}: {}", file_name_, strerror(errno));
             }
@@ -433,7 +399,7 @@ namespace ctar
 
         Status TruncFile(size_t target_file_size) override
         {
-            if (::ftruncate(fd_guard_.fd, static_cast<off_t>(target_file_size)) < 0)
+            if (::ftruncate(fd_guard_.Get(), static_cast<off_t>(target_file_size)) < 0)
             {
                 return error_io("fail to truncate {}: {}", file_name_, strerror(errno));
             }
@@ -443,7 +409,7 @@ namespace ctar
         Status Preallocate(size_t target_file_size) override
         {
 #if defined(__linux__)
-            if (::fallocate(fd_guard_.fd, 0, 0, static_cast<off_t>(target_file_size)) == 0)
+            if (::fallocate(fd_guard_.Get(), 0, 0, static_cast<off_t>(target_file_size)) == 0)
             {
                 return {};
             }
@@ -457,9 +423,9 @@ namespace ctar
             store.fst_posmode = F_PEOFPOSMODE;
             store.fst_offset = 0;
             store.fst_length = static_cast<off_t>(target_file_size);
-            if (::fcntl(fd_guard_.fd, F_PREALLOCATE, &store) >= 0)
+            if (::fcntl(fd_guard_.Get(), F_PREALLOCATE, &store) >= 0)
             {
-                if (::ftruncate(fd_guard_.fd, static_cast<off_t>(target_file_size)) < 0)
+                if (::ftruncate(fd_guard_.Get(), static_cast<off_t>(target_file_size)) < 0)
                 {
                     return error_io("fail to size {}: {}", file_name_, strerror(errno));
                 }
@@ -472,7 +438,7 @@ namespace ctar
 #endif
             // The filesystem has no preallocation support: at least size the file so
             // the writer never has to extend it.
-            if (::ftruncate(fd_guard_.fd, static_cast<off_t>(target_file_size)) < 0)
+            if (::ftruncate(fd_guard_.Get(), static_cast<off_t>(target_file_size)) < 0)
             {
                 return error_io("fail to truncate {}: {}", file_name_, strerror(errno));
             }
@@ -492,7 +458,7 @@ namespace ctar
         {
             return error_io("fail to open {}: {}", file_name, strerror(errno));
         }
-        FdGuard guard(fd);
+        detail::FdGuard guard(fd);
         auto ptr = std::make_unique<PosixReadFile>(file_name, std::move(guard));
         return {std::move(ptr)};
     }
@@ -509,7 +475,7 @@ namespace ctar
         {
             return error_io("fail to create or open file {}: {}", file_name, strerror(errno));
         }
-        FdGuard guard(fd);
+        detail::FdGuard guard(fd);
         auto ptr = std::make_unique<PosixWriteFile>(file_name, std::move(guard));
         return {std::move(ptr)};
     }
@@ -521,7 +487,7 @@ namespace ctar
         {
             return error_io("fail to create file exclusively {}: {}", file_name, strerror(errno));
         }
-        FdGuard guard(fd);
+        detail::FdGuard guard(fd);
         auto ptr = std::make_unique<PosixWriteFile>(file_name, std::move(guard));
         return {std::move(ptr)};
     }
@@ -602,12 +568,12 @@ namespace ctar
             }
             return error_io("fail to create or open file {}: {}", display_name, strerror(open_errno));
         }
-        FdGuard guard(fd);
+        detail::FdGuard guard(fd);
         struct stat file_stat{};
         bool file_stat_ready = false;
         if (overwrite)
         {
-            if (::fstat(fd, &file_stat) != 0)
+            if (::fstat(guard.Get(), &file_stat) != 0)
             {
                 const int stat_errno = errno;
                 return error_io("fail to stat {}: {}", display_name, strerror(stat_errno));
@@ -619,14 +585,14 @@ namespace ctar
             }
             // When the caller needs the identity, truncation is deferred until the
             // identity has been checked against the paths already written.
-            if (file_identity == nullptr && ::ftruncate(fd, 0) != 0)
+            if (file_identity == nullptr && ::ftruncate(guard.Get(), 0) != 0)
             {
                 return error_io("fail to truncate {}: {}", display_name, strerror(errno));
             }
         }
         if (file_identity != nullptr)
         {
-            if (!file_stat_ready && ::fstat(fd, &file_stat) != 0)
+            if (!file_stat_ready && ::fstat(guard.Get(), &file_stat) != 0)
             {
                 const int stat_errno = errno;
                 return error_io("fail to stat {}: {}", display_name, strerror(stat_errno));

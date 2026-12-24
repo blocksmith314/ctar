@@ -1,9 +1,10 @@
 #ifndef CTAR_FILE_HANDLE_H
 #define CTAR_FILE_HANDLE_H
 
+#include <cstdint>
 #include <memory>
 #include <string>
-#include <cstdint>
+#include <unistd.h>
 #include <vector>
 
 #include "src/utils/status.h"
@@ -110,6 +111,58 @@ namespace ctar
 
     namespace detail
     {
+        /// Own a POSIX file descriptor and close it when it goes out of scope.
+        /// Move-only so it can be returned through ResultStatus.
+        class FdGuard
+        {
+        public:
+            FdGuard() noexcept = default;
+            explicit FdGuard(const int descriptor) noexcept : descriptor_(descriptor) {}
+            ~FdGuard() noexcept { Reset(); }
+
+            FdGuard(const FdGuard&) = delete;
+            FdGuard& operator=(const FdGuard&) = delete;
+
+            FdGuard(FdGuard&& other) noexcept : descriptor_(other.Release()) {}
+
+            FdGuard& operator=(FdGuard&& other) noexcept
+            {
+                if (this != &other)
+                {
+                    Reset(other.Release());
+                }
+                return *this;
+            }
+
+            [[nodiscard]] int Get() const noexcept { return descriptor_; }
+            [[nodiscard]] bool IsValid() const noexcept { return descriptor_ >= 0; }
+
+            /// @brief Give up ownership of the descriptor and return it.
+            [[nodiscard]] int Release() noexcept
+            {
+                const int descriptor = descriptor_;
+                descriptor_ = -1;
+                return descriptor;
+            }
+
+            /// @brief Close the current descriptor and take ownership of @p new_descriptor.
+            void Reset(const int new_descriptor = -1) noexcept
+            {
+                if (new_descriptor == descriptor_)
+                {
+                    return;
+                }
+                if (descriptor_ >= 0)
+                {
+                    ::close(descriptor_);
+                }
+                descriptor_ = new_descriptor;
+            }
+
+        private:
+            int descriptor_ = -1;
+        };
+
         /// Write every byte described by @p iovs at @p offset, splitting the request into
         /// syscalls of at most @p max_iov entries and @p max_bytes bytes. The limits are
         /// parameters so tests can drive the splitting loop with small buffers instead of

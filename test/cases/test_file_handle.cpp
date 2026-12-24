@@ -1,9 +1,11 @@
 
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
-#include <cstring>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -19,6 +21,117 @@ namespace ctar::test
 {
 
     static constexpr std::string_view kTestFile = "./tmp_file_handle_test.ctar";
+
+    namespace
+    {
+        int OpenNullDevice() { return ::open("/dev/null", O_RDONLY | O_CLOEXEC); }
+
+        bool IsDescriptorClosed(const int descriptor)
+        {
+            errno = 0;
+            return ::fcntl(descriptor, F_GETFD) == -1 && errno == EBADF;
+        }
+    } // namespace
+
+    TEST(FdGuardTest, DefaultsToInvalid)
+    {
+        ctar::detail::FdGuard guard;
+        EXPECT_FALSE(guard.IsValid());
+        EXPECT_EQ(guard.Get(), -1);
+        EXPECT_EQ(guard.Release(), -1);
+        EXPECT_FALSE(guard.IsValid());
+    }
+
+    TEST(FdGuardTest, ClosesOwnedDescriptorOnDestruction)
+    {
+        const int descriptor = OpenNullDevice();
+        ASSERT_GE(descriptor, 0);
+        {
+            ctar::detail::FdGuard guard(descriptor);
+            EXPECT_TRUE(guard.IsValid());
+            EXPECT_EQ(guard.Get(), descriptor);
+        }
+        EXPECT_TRUE(IsDescriptorClosed(descriptor));
+    }
+
+    TEST(FdGuardTest, MoveTransfersOwnership)
+    {
+        const int descriptor = OpenNullDevice();
+        ASSERT_GE(descriptor, 0);
+        {
+            ctar::detail::FdGuard source(descriptor);
+            ctar::detail::FdGuard target(std::move(source));
+            EXPECT_FALSE(source.IsValid());
+            EXPECT_EQ(source.Get(), -1);
+            EXPECT_EQ(target.Get(), descriptor);
+            EXPECT_FALSE(IsDescriptorClosed(descriptor));
+        }
+        EXPECT_TRUE(IsDescriptorClosed(descriptor));
+    }
+
+    TEST(FdGuardTest, MoveAssignmentClosesExistingDescriptor)
+    {
+        const int first_descriptor = OpenNullDevice();
+        ASSERT_GE(first_descriptor, 0);
+        ctar::detail::FdGuard target(first_descriptor);
+        const int second_descriptor = OpenNullDevice();
+        ASSERT_GE(second_descriptor, 0);
+        ctar::detail::FdGuard source(second_descriptor);
+
+        target = std::move(source);
+
+        EXPECT_TRUE(IsDescriptorClosed(first_descriptor));
+        EXPECT_FALSE(source.IsValid());
+        EXPECT_EQ(target.Get(), second_descriptor);
+        EXPECT_FALSE(IsDescriptorClosed(second_descriptor));
+    }
+
+    TEST(FdGuardTest, ResetClosesCurrentAndTakesNewDescriptor)
+    {
+        const int first_descriptor = OpenNullDevice();
+        ASSERT_GE(first_descriptor, 0);
+        ctar::detail::FdGuard guard(first_descriptor);
+        const int second_descriptor = OpenNullDevice();
+        ASSERT_GE(second_descriptor, 0);
+
+        guard.Reset(second_descriptor);
+
+        EXPECT_TRUE(IsDescriptorClosed(first_descriptor));
+        EXPECT_TRUE(guard.IsValid());
+        EXPECT_EQ(guard.Get(), second_descriptor);
+        EXPECT_FALSE(IsDescriptorClosed(second_descriptor));
+
+        guard.Reset();
+
+        EXPECT_TRUE(IsDescriptorClosed(second_descriptor));
+        EXPECT_FALSE(guard.IsValid());
+    }
+
+    TEST(FdGuardTest, ResetWithCurrentDescriptorKeepsOwnership)
+    {
+        const int descriptor = OpenNullDevice();
+        ASSERT_GE(descriptor, 0);
+        {
+            ctar::detail::FdGuard guard(descriptor);
+            guard.Reset(descriptor);
+            EXPECT_EQ(guard.Get(), descriptor);
+            EXPECT_FALSE(IsDescriptorClosed(descriptor));
+        }
+        EXPECT_TRUE(IsDescriptorClosed(descriptor));
+    }
+
+    TEST(FdGuardTest, ReleaseTransfersOwnership)
+    {
+        const int descriptor = OpenNullDevice();
+        ASSERT_GE(descriptor, 0);
+        {
+            ctar::detail::FdGuard guard(descriptor);
+            EXPECT_EQ(guard.Release(), descriptor);
+            EXPECT_FALSE(guard.IsValid());
+            EXPECT_FALSE(IsDescriptorClosed(descriptor));
+            ASSERT_EQ(::close(descriptor), 0);
+        }
+    }
 
     class PosixFileHandleTest : public ::testing::Test
     {
