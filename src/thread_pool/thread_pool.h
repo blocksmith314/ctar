@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace ctar
@@ -28,7 +29,8 @@ namespace ctar
         ~thread_pool();
 
         template <typename F, typename... Args>
-        auto submit(F&& f, Args&&... args) -> std::future<std::invoke_result_t<F, Args...>>;
+        auto submit(F&& f, Args&&... args)
+            -> std::future<std::invoke_result_t<std::decay_t<F>&&, std::decay_t<Args>&&...>>;
 
         size_t size() const { return workers_.size(); }
 
@@ -60,11 +62,12 @@ namespace ctar
     };
 
     template <typename F, typename... Args>
-    auto thread_pool::submit(F&& f, Args&&... args) -> std::future<std::invoke_result_t<F, Args...>>
+    auto thread_pool::submit(F&& f, Args&&... args)
+        -> std::future<std::invoke_result_t<std::decay_t<F>&&, std::decay_t<Args>&&...>>
     {
-        using return_type = std::invoke_result_t<F, Args...>;
+        using return_type = std::invoke_result_t<std::decay_t<F>&&, std::decay_t<Args>&&...>;
         auto task = std::make_shared<std::packaged_task<return_type()>>(
-            [f = std::forward<F>(f), args = std::make_tuple(std::forward<Args>(args)...)]() mutable
+            [f = std::forward<F>(f), args = std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...)]() mutable
             { return std::apply(std::forward<decltype(f)>(f), std::forward<decltype(args)>(args)); });
 
         std::future res = task->get_future();
