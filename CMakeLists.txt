@@ -123,7 +123,6 @@ target_compile_options(${PROJECT_NAME}_lib PRIVATE ${PROJECT_WARNING_FLAGS})
 target_compile_features(${PROJECT_NAME}_lib PUBLIC cxx_std_23)
 target_include_directories(${PROJECT_NAME}_lib PUBLIC
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
-        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/api>
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
         $<BUILD_INTERFACE:${lz4_SOURCE_DIR}/lib>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -149,7 +148,6 @@ if (BUILD_CLI)
     target_compile_options(${PROJECT_NAME}_cli_lib PRIVATE ${PROJECT_WARNING_FLAGS})
     target_include_directories(${PROJECT_NAME}_cli_lib PUBLIC
             $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
-            $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/api>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
     target_link_libraries(${PROJECT_NAME}_cli_lib PUBLIC ${PROJECT_NAME}_lib)
@@ -212,7 +210,6 @@ if (BUILD_TEST OR BUILD_BENCHMARKS)
     target_compile_options(test_tools PRIVATE ${PROJECT_WARNING_FLAGS})
     target_include_directories(test_tools PUBLIC
             $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
-            $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/api>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
     target_link_libraries(test_tools PUBLIC ${PROJECT_NAME}_lib)
@@ -288,7 +285,6 @@ if (BUILD_TEST)
         )
         target_include_directories(${TEST_NAME} PRIVATE
                 $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
-                $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/api>
         )
         gtest_discover_tests(${TEST_NAME})
         add_dependencies(all_tests ${TEST_NAME})
@@ -336,7 +332,6 @@ if (BUILD_BENCHMARKS)
         )
         target_include_directories(${BENCHMARK_NAME} PRIVATE
                 $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
-                $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/api>
         )
     endforeach ()
 endif ()
@@ -360,8 +355,8 @@ if (BUILD_CLI)
     )
 endif()
 
-# Public headers only. Internal headers under src/ and api/ are implementation
-# details and are deliberately not installed.
+# Public headers only. Internal headers under src/ are implementation details and
+# are deliberately not installed.
 install(DIRECTORY
         ${PROJECT_SOURCE_DIR}/include/ctar
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
