@@ -21,6 +21,7 @@ option(BUILD_CLI "Build command‑line executable" ON)
 option(BUILD_TEST "Build unit tests" ON)
 option(BUILD_BENCHMARKS "Enable benchmarks" OFF)
 option(BUILD_ASAN "Enable AddressSanitizer + UBSan for the whole build" OFF)
+option(BUILD_TSAN "Enable ThreadSanitizer for the whole build" OFF)
 option(BUILD_PYTHON "Build the Python extension module" OFF)
 
 # Python builds promise macOS 13.3+, matching the C++ release artifacts. Default
@@ -80,6 +81,9 @@ endif()
 # AddressSanitizer + UBSan for the whole build: test-only flags would leave the
 # library objects uninstrumented, so an out-of-bounds access inside the library
 # would go unnoticed. Opt-in, and used by the dedicated CI job.
+if (BUILD_ASAN AND BUILD_TSAN)
+    message(FATAL_ERROR "BUILD_ASAN and BUILD_TSAN cannot be enabled together")
+endif ()
 if (BUILD_ASAN)
     if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         message(STATUS "==== AddressSanitizer + UBSan enabled ====")
@@ -87,6 +91,17 @@ if (BUILD_ASAN)
         add_link_options(-fsanitize=address,undefined)
     else ()
         message(WARNING "BUILD_ASAN supports GCC and Clang only (compiler: ${CMAKE_CXX_COMPILER_ID})")
+    endif ()
+endif ()
+
+# ThreadSanitizer for the whole build: used by the dedicated concurrency CI job.
+if (BUILD_TSAN)
+    if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(STATUS "==== ThreadSanitizer enabled ====")
+        add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=thread)
+    else ()
+        message(WARNING "BUILD_TSAN supports GCC and Clang only (compiler: ${CMAKE_CXX_COMPILER_ID})")
     endif ()
 endif ()
 

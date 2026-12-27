@@ -481,6 +481,10 @@ cmake --build build-asan
 GCC and Clang (including AppleClang) are supported. Do not use it for release builds; the CI job
 `Linux / GCC 14 (ASan + UBSan)` runs this configuration on every pull request.
 
+`BUILD_TSAN=ON` instruments the library, CLI and tests with ThreadSanitizer for the thread pool and
+concurrent unpack paths. It cannot be combined with `BUILD_ASAN`; the CI job `Linux / GCC 14 (TSan)`
+runs this configuration on every pull request.
+
 ## License
 
 `ctar` is released under the Apache License (Version 2.0). Some of the third-party components included in `ctar` may

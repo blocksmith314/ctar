@@ -456,6 +456,9 @@ cmake --build build-asan
 支持 GCC 和 Clang（含 AppleClang）。不要用于发布构建；CI 在每个 PR 上运行同样的配置
 （`Linux / GCC 14 (ASan + UBSan)`）。
 
+`BUILD_TSAN=ON` 会为库、CLI 和测试启用 ThreadSanitizer，用于检查线程池和并发解包路径；
+它不能与 `BUILD_ASAN` 同时启用。CI 在每个 PR 上运行该配置（`Linux / GCC 14 (TSan)`）。
+
 ## License
 
 `ctar` 遵循 Apache License (Version 2.0) 开源许可证。`ctar` 包含的部分第三方组件可能遵循其它开源许可证。相关详细信息可以查看 NOTICE 文件。

@@ -170,6 +170,143 @@ jobs:
         working-directory: build
         run: cat Testing/Temporary/LastTest.log
 
+  tsan:
+    name: Linux / GCC 14 (TSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14 g++-14 libstdc++-14-dev
+
+      - name: Cache third-party sources
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: third-party-ubuntu-24.04-gcc-14-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_C_COMPILER=gcc-14
+          -DCMAKE_CXX_COMPILER=g++-14
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TEST=ON
+          -DBUILD_BENCHMARKS=OFF
+          -DBUILD_TSAN=ON
+
+      - name: Build
+        run: cmake --build build
+
+      # A silent no-op (wrong compiler id, flags dropped) would make the job
+      # pointless, so assert that the binaries really are instrumented.
+      - name: Verify instrumentation
+        run: |
+          if ! nm -C build/test_block_store | grep -q '__tsan'; then
+            echo "::error::test binaries are not instrumented; BUILD_TSAN did not take effect"
+            exit 1
+          fi
+
+      - name: Test
+        working-directory: build
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: ctest --output-on-failure
+
+      - name: Dump ctest log on failure
+        if: failure()
+        working-directory: build
+        run: cat Testing/Temporary/LastTest.log
+
+  format:
+    name: Changed-lines clang-format
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format
+
+      - name: Check changed lines
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          base=""
+          head="$COMMIT_SHA"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE_SHA"
+            head="$PR_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            base="$PUSH_BEFORE_SHA"
+          fi
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base=$(git rev-parse "${head}^")
+          fi
+          format_bin=$(command -v clang-format || command -v clang-format-18)
+          git_format_bin=$(command -v git-clang-format || command -v git-clang-format-18)
+          if [ -z "$format_bin" ] || [ -z "$git_format_bin" ]; then
+            echo "::error::clang-format and git-clang-format are required"
+            exit 1
+          fi
+          diff_file="$RUNNER_TEMP/format.diff"
+          "$git_format_bin" --quiet --diff --binary "$format_bin" --style=file "$base" "$head" > "$diff_file"
+          if [ -s "$diff_file" ]; then
+            cat "$diff_file"
+            echo "::error::changed lines need clang-format"
+            exit 1
+          fi
+
+  codeql:
+    name: CodeQL (C/C++)
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14 g++-14 libstdc++-14-dev
+
+      - name: Cache third-party sources
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: third-party-ubuntu-24.04-gcc-14-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: cpp
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TEST=OFF \
+            -DBUILD_BENCHMARKS=OFF
+          cmake --build build
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:cpp"
+
   script-check:
     name: Shell script syntax
     runs-on: ubuntu-24.04
