@@ -501,102 +501,118 @@ namespace ctar
         {
             return error_io("invalid file name for extraction: {}", display_name);
         }
-        if (overwrite)
+
+        int descriptor = -1;
+        int open_errno = 0;
+        bool created_new_file = false;
+        if (!overwrite)
         {
-            // Reject an existing non-regular entry before opening it: opening a
-            // device can have side effects even when the open itself does not block.
-            struct stat path_st{};
-            if (::fstatat(dir_fd, name.c_str(), &path_st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(path_st.st_mode))
+            descriptor =
+                ::openat(dir_fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | kOpenBaseFlags, 0644);
+            open_errno = errno;
+            if (descriptor < 0)
             {
-                if (S_ISLNK(path_st.st_mode))
+                if (open_errno == EEXIST)
+                {
+                    return error_io("output path '{}' already exists (possibly a case-insensitive collision)",
+                                    display_name);
+                }
+                if (open_errno == ELOOP)
                 {
                     return error_io("refusing to follow symlink while creating {}", display_name);
                 }
-                return error_io("refusing to overwrite non-regular file {}", display_name);
+                return error_io("fail to create or open file {}: {}", display_name, strerror(open_errno));
             }
-        }
-        // O_NONBLOCK keeps a pre-existing FIFO from blocking the overwrite open; the
-        // fstat() below rejects anything that is not a regular file.
-        int fd = -1;
-        int open_errno = 0;
-        if (!overwrite)
-        {
-            fd = ::openat(dir_fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | kOpenBaseFlags, 0644);
-            open_errno = errno;
-            if (fd >= 0 && created_new != nullptr)
-            {
-                *created_new = true;
-            }
-        }
-        else if (created_new != nullptr)
-        {
-            // Try O_EXCL first so the caller can tell whether this call created the
-            // file; if the path already exists, reopen it with the overwrite flags.
-            fd = ::openat(dir_fd, name.c_str(),
-                          O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | kOpenBaseFlags, 0644);
-            if (fd >= 0)
-            {
-                *created_new = true;
-            }
-            else
-            {
-                fd = ::openat(dir_fd, name.c_str(),
-                              O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | kOpenBaseFlags, 0644);
-                open_errno = errno;
-                if (fd >= 0)
-                {
-                    *created_new = false;
-                }
-            }
+            created_new_file = true;
         }
         else
         {
-            fd = ::openat(dir_fd, name.c_str(),
-                          O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | kOpenBaseFlags, 0644);
-            open_errno = errno;
+            constexpr int kMaxOpenAttempts = 4;
+            // fstatat() and openat() are separate syscalls. Retry a bounded number of
+            // times if the path changes between them instead of falling back to an
+            // O_CREAT open that could create an untracked file.
+            for (int attempt = 0; attempt < kMaxOpenAttempts && descriptor < 0; ++attempt)
+            {
+                struct stat path_stat{};
+                if (::fstatat(dir_fd, name.c_str(), &path_stat, AT_SYMLINK_NOFOLLOW) == 0)
+                {
+                    // Reject an existing non-regular entry before opening it: opening
+                    // a device can have side effects even when the open does not block.
+                    if (!S_ISREG(path_stat.st_mode))
+                    {
+                        if (S_ISLNK(path_stat.st_mode))
+                        {
+                            return error_io("refusing to follow symlink while creating {}", display_name);
+                        }
+                        return error_io("refusing to overwrite non-regular file {}", display_name);
+                    }
+                    descriptor = ::openat(dir_fd, name.c_str(), O_WRONLY | O_NOFOLLOW | O_NONBLOCK | kOpenBaseFlags);
+                    if (descriptor >= 0)
+                    {
+                        created_new_file = false;
+                        break;
+                    }
+                    open_errno = errno;
+                    if (open_errno == ENOENT)
+                    {
+                        continue;
+                    }
+                    break;
+                }
+                const int stat_errno = errno;
+                if (stat_errno != ENOENT)
+                {
+                    return error_io("fail to stat {}: {}", display_name, strerror(stat_errno));
+                }
+                descriptor = ::openat(dir_fd, name.c_str(),
+                                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | kOpenBaseFlags, 0644);
+                if (descriptor >= 0)
+                {
+                    created_new_file = true;
+                    break;
+                }
+                open_errno = errno;
+                if (open_errno == EEXIST)
+                {
+                    continue;
+                }
+                break;
+            }
+            if (descriptor < 0)
+            {
+                if (open_errno == ELOOP)
+                {
+                    return error_io("refusing to follow symlink while creating {}", display_name);
+                }
+                return error_io("fail to create or open file {}: {}", display_name, strerror(open_errno));
+            }
         }
-        if (fd < 0)
+        if (created_new != nullptr)
         {
-            if (open_errno == EEXIST && !overwrite)
-            {
-                return error_io("output path '{}' already exists (possibly a case-insensitive collision)",
-                                display_name);
-            }
-            if (open_errno == ELOOP)
-            {
-                return error_io("refusing to follow symlink while creating {}", display_name);
-            }
-            return error_io("fail to create or open file {}: {}", display_name, strerror(open_errno));
+            *created_new = created_new_file;
         }
-        detail::FdGuard guard(fd);
+        detail::FdGuard guard(descriptor);
         struct stat file_stat{};
-        bool file_stat_ready = false;
-        if (overwrite)
+        if (overwrite || file_identity != nullptr)
         {
             if (::fstat(guard.Get(), &file_stat) != 0)
             {
                 const int stat_errno = errno;
                 return error_io("fail to stat {}: {}", display_name, strerror(stat_errno));
             }
-            file_stat_ready = true;
-            if (!S_ISREG(file_stat.st_mode))
+            if (overwrite && !S_ISREG(file_stat.st_mode))
             {
                 return error_io("refusing to overwrite non-regular file {}", display_name);
             }
-            // When the caller needs the identity, truncation is deferred until the
-            // identity has been checked against the paths already written.
-            if (file_identity == nullptr && ::ftruncate(guard.Get(), 0) != 0)
-            {
-                return error_io("fail to truncate {}: {}", display_name, strerror(errno));
-            }
+        }
+        // When the caller needs the identity, truncation is deferred until the
+        // identity has been checked against the paths already written.
+        if (overwrite && file_identity == nullptr && ::ftruncate(guard.Get(), 0) != 0)
+        {
+            return error_io("fail to truncate {}: {}", display_name, strerror(errno));
         }
         if (file_identity != nullptr)
         {
-            if (!file_stat_ready && ::fstat(guard.Get(), &file_stat) != 0)
-            {
-                const int stat_errno = errno;
-                return error_io("fail to stat {}: {}", display_name, strerror(stat_errno));
-            }
             file_identity->device = static_cast<uint64_t>(file_stat.st_dev);
             file_identity->inode = static_cast<uint64_t>(file_stat.st_ino);
         }

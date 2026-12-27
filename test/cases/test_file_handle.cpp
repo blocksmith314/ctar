@@ -380,7 +380,7 @@ namespace ctar::test
 
         const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
         ASSERT_GE(dir_fd, 0);
-        // O_TRUNC path: the kernel refuses to follow the final symlink.
+        // Overwrite path: the fstatat() precheck rejects the symlink before open.
         EXPECT_FALSE(ctar::NewPosixWriteFileAt(dir_fd, "link.txt", link.string(), true));
         // O_EXCL path: the existing link is not replaced.
         EXPECT_FALSE(ctar::NewPosixWriteFileAt(dir_fd, "link.txt", link.string(), false));
@@ -458,6 +458,99 @@ namespace ctar::test
         fs::remove_all(dir);
     }
 
+    TEST_F(PosixFileHandleTest, WriteAtOverwriteExistingTruncatesWhenNoIdentity)
+    {
+        const fs::path dir = "tmp_file_handle_at_overwrite_truncate_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path file = dir / "file.txt";
+        {
+            std::ofstream output(file);
+            output << "OLD_CONTENT";
+        }
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+
+        bool created_new = true;
+        {
+            auto writer = ctar::NewPosixWriteFileAt(dir_fd, "file.txt", file.string(), true, nullptr, &created_new);
+            ASSERT_TRUE(writer) << writer.error().message();
+            EXPECT_FALSE(created_new);
+            constexpr std::string_view data = "NEW";
+            ASSERT_TRUE(writer.value()->Write(data.size(), data.data()));
+        }
+        ASSERT_EQ(::close(dir_fd), 0);
+
+        auto reader = ctar::NewPosixReadFile(file.string());
+        ASSERT_TRUE(reader);
+        char buffer[16]{};
+        auto read_size = reader.value()->Read(sizeof(buffer), buffer);
+        ASSERT_TRUE(read_size);
+        EXPECT_EQ(std::string_view(buffer, read_size.value()), "NEW");
+        fs::remove_all(dir);
+    }
+
+    TEST_F(PosixFileHandleTest, WriteAtOverwriteMissingCreatesNewWhenNoIdentity)
+    {
+        const fs::path dir = "tmp_file_handle_at_overwrite_create_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path file = dir / "new.txt";
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+
+        bool created_new = false;
+        {
+            auto writer = ctar::NewPosixWriteFileAt(dir_fd, "new.txt", file.string(), true, nullptr, &created_new);
+            ASSERT_TRUE(writer) << writer.error().message();
+            EXPECT_TRUE(created_new);
+            constexpr std::string_view data = "created";
+            ASSERT_TRUE(writer.value()->Write(data.size(), data.data()));
+        }
+        ASSERT_EQ(::close(dir_fd), 0);
+
+        auto reader = ctar::NewPosixReadFile(file.string());
+        ASSERT_TRUE(reader);
+        char buffer[16]{};
+        auto read_size = reader.value()->Read(sizeof(buffer), buffer);
+        ASSERT_TRUE(read_size);
+        EXPECT_EQ(std::string_view(buffer, read_size.value()), "created");
+        fs::remove_all(dir);
+    }
+
+    TEST_F(PosixFileHandleTest, WriteAtExclusiveReportsIdentity)
+    {
+        const fs::path dir = "tmp_file_handle_at_exclusive_identity_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path file = dir / "file.txt";
+        const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        ASSERT_GE(dir_fd, 0);
+
+        ctar::FileIdentity identity;
+        {
+            auto writer = ctar::NewPosixWriteFileAt(dir_fd, "file.txt", file.string(), false, &identity);
+            ASSERT_TRUE(writer) << writer.error().message();
+        }
+
+        struct stat path_stat{};
+        ASSERT_EQ(::fstatat(dir_fd, "file.txt", &path_stat, AT_SYMLINK_NOFOLLOW), 0);
+        EXPECT_EQ(identity.device, static_cast<uint64_t>(path_stat.st_dev));
+        EXPECT_EQ(identity.inode, static_cast<uint64_t>(path_stat.st_ino));
+        ASSERT_EQ(::close(dir_fd), 0);
+        fs::remove_all(dir);
+    }
+
+    TEST_F(PosixFileHandleTest, WriteAtPropagatesStatError)
+    {
+        auto writer = ctar::NewPosixWriteFileAt(-1, "file.txt", "file.txt", true);
+        EXPECT_FALSE(writer);
+        if (!writer)
+        {
+            EXPECT_NE(writer.error().message().find("fail to stat"), std::string::npos) << writer.error().message();
+        }
+    }
+
     TEST_F(PosixFileHandleTest, WriteAtRejectsFifoWhenOverwriting)
     {
         const fs::path dir = "tmp_file_handle_at_fifo_test";
@@ -465,8 +558,8 @@ namespace ctar::test
         fs::create_directories(dir);
         const fs::path fifo = dir / "fifo";
         ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
-        // Keep a reader open so O_WRONLY|O_NONBLOCK would succeed; the fstat()
-        // regular-file check is what has to reject the FIFO.
+        // Keep a reader open so O_WRONLY|O_NONBLOCK would succeed; the fstatat()
+        // precheck has to reject the FIFO before opening it.
         const int reader = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK);
         ASSERT_GE(reader, 0);
 
