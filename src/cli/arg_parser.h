@@ -1,6 +1,7 @@
 #ifndef CTAR_ARG_PARSER_H
 #define CTAR_ARG_PARSER_H
 #include <filesystem>
+#include <iostream>
 #include <ostream>
 #include <string>
 #include "src/core/file_format.h"
