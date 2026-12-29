@@ -383,7 +383,7 @@ target_link_libraries(app PRIVATE ctar::ctar)
 ```
 
 The installed `libctar.a` bundles LZ4 and xxhash, so no separate compression library is needed. Only the
-headers under `include/ctar/` are public; `src/` and `api/` headers are internal and are not installed. The
+headers under `include/ctar/` are public; `src/` headers are internal and are not installed. The
 bundled `LZ4_*`/`XXH*` symbols are part of `libctar.a` and may collide with a consumer's own copies of those
 libraries.
 
