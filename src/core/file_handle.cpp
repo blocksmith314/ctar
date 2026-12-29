@@ -463,29 +463,30 @@ namespace ctar
         return {std::move(ptr)};
     }
 
-    ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFile(const std::string& file_name, const bool truncate)
+    ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFile(const std::string& file_name,
+                                                               const WriteFileOpenMode mode)
     {
         int open_flags = O_WRONLY | O_CREAT | kOpenBaseFlags;
-        if (truncate)
+        switch (mode)
         {
+        case WriteFileOpenMode::kCreateOrOpen:
+            break;
+        case WriteFileOpenMode::kTruncate:
             open_flags |= O_TRUNC;
+            break;
+        case WriteFileOpenMode::kExclusive:
+            open_flags |= O_EXCL;
+            break;
         }
         const int fd = ::open(file_name.c_str(), open_flags, 0644);
         if (fd < 0)
         {
-            return error_io("fail to create or open file {}: {}", file_name, strerror(errno));
-        }
-        detail::FdGuard guard(fd);
-        auto ptr = std::make_unique<PosixWriteFile>(file_name, std::move(guard));
-        return {std::move(ptr)};
-    }
-
-    ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileExclusive(const std::string& file_name)
-    {
-        const int fd = ::open(file_name.c_str(), O_WRONLY | O_CREAT | O_EXCL | kOpenBaseFlags, 0644);
-        if (fd < 0)
-        {
-            return error_io("fail to create file exclusively {}: {}", file_name, strerror(errno));
+            const int open_errno = errno;
+            if (mode == WriteFileOpenMode::kExclusive)
+            {
+                return error_io("fail to create file exclusively {}: {}", file_name, strerror(open_errno));
+            }
+            return error_io("fail to create or open file {}: {}", file_name, strerror(open_errno));
         }
         detail::FdGuard guard(fd);
         auto ptr = std::make_unique<PosixWriteFile>(file_name, std::move(guard));

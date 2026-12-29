@@ -160,7 +160,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, WriteAndSequentialRead)
     {
-        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(w_res);
         auto& wf = w_res.value();
 
@@ -187,7 +187,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, ReportsRegularFileAndSize)
     {
-        auto write_result = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto write_result = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(write_result);
         constexpr std::string_view data = "regular file contents";
         ASSERT_TRUE(write_result.value()->Write(data.size(), data.data()));
@@ -226,7 +226,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, RandomReadNoOffsetAdvance)
     {
-        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(w_res);
         constexpr std::string_view data = "0123456789ABCDEF";
         ASSERT_TRUE(w_res.value()->Write(data.size(), data.data()));
@@ -257,7 +257,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, ReadWithOffsetAdvance)
     {
-        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(w_res);
         constexpr std::string_view data = "0123456789ABCDEF";
         ASSERT_TRUE(w_res.value()->Write(data.size(), data.data()));
@@ -281,7 +281,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, RandomWrite)
     {
-        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         auto& wf = w_res.value();
 
         std::string base(32, '-');
@@ -301,7 +301,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, WriteFileWithTruncateTrue)
     {
-        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         auto& wf = w_res.value();
 
         std::string data = "1234567890ABCDEF";
@@ -320,13 +320,13 @@ namespace ctar::test
     TEST_F(PosixFileHandleTest, WriteFileWithTruncateFalse)
     {
         {
-            auto w1 = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+            auto w1 = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
             ASSERT_TRUE(w1);
             std::string old = "OLD_CONTENT";
             ASSERT_TRUE(w1.value()->Write(old.size(), old.data()));
         }
         {
-            auto w2 = ctar::NewPosixWriteFile(std::string(kTestFile), false);
+            auto w2 = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kCreateOrOpen);
             ASSERT_TRUE(w2);
             std::string new_head = "NEW_";
             ASSERT_TRUE(w2.value()->Write(new_head.size(), new_head.data()));
@@ -338,6 +338,70 @@ namespace ctar::test
         auto rd = r.value()->Read(32, buf);
         ASSERT_TRUE(rd);
         ASSERT_EQ(std::string_view(buf, rd.value()), "NEW_CONTENT");
+    }
+
+    TEST_F(PosixFileHandleTest, WriteFileExclusiveCreatesNewFile)
+    {
+        auto write_result = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kExclusive);
+        ASSERT_TRUE(write_result) << write_result.error().message();
+        constexpr std::string_view data = "exclusive";
+        ASSERT_TRUE(write_result.value()->Write(data.size(), data.data()));
+        write_result.value().reset();
+
+        auto read_result = ctar::NewPosixReadFile(std::string(kTestFile));
+        ASSERT_TRUE(read_result);
+        char buffer[16]{};
+        auto read_size = read_result.value()->Read(sizeof(buffer), buffer);
+        ASSERT_TRUE(read_size);
+        EXPECT_EQ(std::string_view(buffer, read_size.value()), data);
+    }
+
+    TEST_F(PosixFileHandleTest, WriteFileExclusiveRejectsExistingFile)
+    {
+        {
+            auto existing = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
+            ASSERT_TRUE(existing) << existing.error().message();
+            constexpr std::string_view content = "original";
+            ASSERT_TRUE(existing.value()->Write(content.size(), content.data()));
+        }
+
+        auto write_result = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kExclusive);
+        EXPECT_FALSE(write_result);
+        if (!write_result)
+        {
+            EXPECT_NE(write_result.error().message().find("exclusively"), std::string::npos);
+        }
+
+        auto read_result = ctar::NewPosixReadFile(std::string(kTestFile));
+        ASSERT_TRUE(read_result);
+        char buffer[16]{};
+        auto read_size = read_result.value()->Read(sizeof(buffer), buffer);
+        ASSERT_TRUE(read_size);
+        EXPECT_EQ(std::string_view(buffer, read_size.value()), "original");
+    }
+
+    TEST_F(PosixFileHandleTest, WriteFileExclusiveRejectsExistingSymlink)
+    {
+        const fs::path dir = "tmp_file_handle_exclusive_symlink_test";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path victim = dir / "victim.txt";
+        std::ofstream(victim) << "safe";
+        const fs::path link = dir / "link.txt";
+        std::error_code ec;
+        fs::create_symlink(fs::absolute(victim), link, ec);
+        ASSERT_FALSE(ec) << ec.message();
+
+        auto write_result = ctar::NewPosixWriteFile(link.string(), ctar::WriteFileOpenMode::kExclusive);
+        EXPECT_FALSE(write_result);
+
+        auto read_result = ctar::NewPosixReadFile(victim.string());
+        ASSERT_TRUE(read_result);
+        char buffer[8]{};
+        auto read_size = read_result.value()->Read(sizeof(buffer), buffer);
+        ASSERT_TRUE(read_size);
+        EXPECT_EQ(std::string_view(buffer, read_size.value()), "safe");
+        fs::remove_all(dir);
     }
 
     TEST_F(PosixFileHandleTest, WriteAtCreatesFileRelativeToDir)
@@ -589,7 +653,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, Sync)
     {
-        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(w_res);
         auto st = w_res.value()->Sync();
         (void)st;
@@ -597,7 +661,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, ReadNullptrBuffer)
     {
-        auto w = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto w = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         constexpr std::string_view s = "abcd";
         ASSERT_TRUE(w.value()->Write(s.size(), s.data()));
 
@@ -624,7 +688,7 @@ namespace ctar::test
         std::memset(bufC, 'C', sizeof(bufC));
 
         // 打开写，truncate
-        auto wRes = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto wRes = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(wRes);
         auto& wFile = wRes.value();
 
@@ -667,7 +731,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, RandomWriteVReadVWithOffset)
     {
-        auto wRes = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto wRes = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(wRes);
         auto& wFile = wRes.value();
 
@@ -708,7 +772,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, RandomReadVEOF)
     {
-        auto wRes = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto wRes = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(wRes);
         char tmp[50];
         std::memset(tmp, 'Z', sizeof(tmp));
@@ -736,7 +800,7 @@ namespace ctar::test
 
     TEST_F(PosixFileHandleTest, RandomWriteVReadVBadArgument)
     {
-        auto wRes = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto wRes = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(wRes);
         auto& wFile = wRes.value();
 
@@ -769,7 +833,7 @@ namespace ctar::test
     {
         constexpr std::string_view seed = "keep-the-existing-content";
         {
-            auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+            auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
             ASSERT_TRUE(w_res);
             ASSERT_TRUE(w_res.value()->Write(seed.size(), seed.data()));
             ASSERT_TRUE(w_res.value()->Sync());
@@ -808,7 +872,7 @@ namespace ctar::test
             iv.iov_len = kChunk;
         }
 
-        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), true);
+        auto w_res = ctar::NewPosixWriteFile(std::string(kTestFile), ctar::WriteFileOpenMode::kTruncate);
         ASSERT_TRUE(w_res);
         ASSERT_TRUE(w_res.value()->RandomWriteV(iovs.data(), static_cast<int>(iovs.size()), 0));
         ASSERT_TRUE(w_res.value()->Sync());
@@ -916,7 +980,7 @@ namespace ctar::test
 
         const std::string file_name(kTestFile);
         {
-            auto w_res = ctar::NewPosixWriteFile(file_name, true);
+            auto w_res = ctar::NewPosixWriteFile(file_name, ctar::WriteFileOpenMode::kTruncate);
             ASSERT_TRUE(w_res);
             ASSERT_TRUE(w_res.value()->Write(payload.size(), payload.data()));
         }
@@ -945,7 +1009,7 @@ namespace ctar::test
 
         const std::string file_name(kTestFile);
         {
-            auto w_res = ctar::NewPosixWriteFile(file_name, true);
+            auto w_res = ctar::NewPosixWriteFile(file_name, ctar::WriteFileOpenMode::kTruncate);
             ASSERT_TRUE(w_res);
             ASSERT_TRUE(w_res.value()->Write(payload.size(), payload.data()));
         }

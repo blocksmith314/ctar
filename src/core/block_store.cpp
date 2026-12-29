@@ -1068,7 +1068,7 @@ namespace ctar
         for (int attempt = 0; attempt < 16 && !write_file; ++attempt)
         {
             const std::string candidate = MakeTempPackPath(output_pack_file, temp_sequence.fetch_add(1));
-            auto write_file_status = NewPosixWriteFileExclusive(candidate);
+            auto write_file_status = NewPosixWriteFile(candidate, WriteFileOpenMode::kExclusive);
             if (write_file_status)
             {
                 temp_pack_file = candidate;

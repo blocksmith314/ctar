@@ -78,12 +78,21 @@ namespace ctar
         uint64_t inode = 0;
     };
 
+    /// @brief How NewPosixWriteFile opens or creates the target file.
+    enum class WriteFileOpenMode
+    {
+        kCreateOrOpen,
+        kTruncate,
+        kExclusive
+    };
+
     /// @brief Open @p file_name for reading.
     /// @param non_blocking add O_NONBLOCK so opening a FIFO or device cannot block.
     ResultStatus<std::unique_ptr<ReadFile>> NewPosixReadFile(const std::string& file_name, bool non_blocking = false);
-    ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFile(const std::string& file_name, bool truncate = false);
-    /// @brief Create a new file exclusively (O_CREAT | O_EXCL); fails if it exists.
-    ResultStatus<std::unique_ptr<WriteFile>> NewPosixWriteFileExclusive(const std::string& file_name);
+    /// @brief Open or create @p file_name for writing.
+    /// @param mode controls truncation and whether an existing path is rejected.
+    ResultStatus<std::unique_ptr<WriteFile>>
+    NewPosixWriteFile(const std::string& file_name, WriteFileOpenMode mode = WriteFileOpenMode::kCreateOrOpen);
     /// @brief Create or open @p name relative to @p dir_fd, never following a symlink.
     /// @param dir_fd directory handle the caller already opened; @p name is one component
     /// @param name single path component (no separators, not "." or "..")
