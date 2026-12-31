@@ -15,8 +15,8 @@ namespace ctar
 
 namespace
 {
+    using detail::ApiError;
     using detail::FromStatus;
-    using detail::MakeError;
 
     // Matches the CLI's -t clamp; an unbounded explicit value would let a caller
     // create thousands of workers.
@@ -42,8 +42,7 @@ namespace
         auto canonical = fs::weakly_canonical(fs::path(std::string(path)), ec);
         if (ec)
         {
-            return std::unexpected(MakeError(ErrorCode::kInvalidArgument,
-                                             std::format("cannot resolve {} '{}': {}", what, path, ec.message())));
+            return ApiError::InvalidArgument(std::format("cannot resolve {} '{}': {}", what, path, ec.message()));
         }
         return canonical;
     }
@@ -75,9 +74,8 @@ namespace
             }
             if (level < 1 || level > kLZ4AccMax)
             {
-                return std::unexpected(MakeError(
-                    ErrorCode::kInvalidArgument,
-                    std::format("LZ4 acceleration must be between 1 and {}, got {}", kLZ4AccMax, level)));
+                return ApiError::InvalidArgument(
+                    std::format("LZ4 acceleration must be between 1 and {}, got {}", kLZ4AccMax, level));
             }
             return level;
         case Compression::kLz4Hc:
@@ -87,13 +85,12 @@ namespace
             }
             if (level < kLZ4HCMin || level > kLZ4HCMax)
             {
-                return std::unexpected(MakeError(
-                    ErrorCode::kInvalidArgument,
-                    std::format("LZ4HC level must be between {} and {}, got {}", kLZ4HCMin, kLZ4HCMax, level)));
+                return ApiError::InvalidArgument(
+                    std::format("LZ4HC level must be between {} and {}, got {}", kLZ4HCMin, kLZ4HCMax, level));
             }
             return level;
         }
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, "unknown compression"));
+        return ApiError::InvalidArgument("unknown compression");
     }
 } // namespace
 
@@ -108,8 +105,7 @@ Result<WriteStats> Pack(const std::string_view source_dir, const std::string_vie
 
     if (source_dir.empty() || archive_path.empty())
     {
-        return std::unexpected(
-            MakeError(ErrorCode::kInvalidArgument, "source directory and archive path must not be empty"));
+        return ApiError::InvalidArgument("source directory and archive path must not be empty");
     }
 
     // Writing the archive inside the tree it archives would include the previous
@@ -126,14 +122,13 @@ Result<WriteStats> Pack(const std::string_view source_dir, const std::string_vie
     }
     if (IsSameOrInside(source_canonical.value(), archive_canonical.value()))
     {
-        return std::unexpected(
-            MakeError(ErrorCode::kInvalidArgument, "archive path must be outside the source directory"));
+        return ApiError::InvalidArgument("archive path must be outside the source directory");
     }
 
     // Fail before scanning the tree when the destination exists and force is off.
     if (auto destination = BlockStore::CheckPackDestination(std::string(archive_path), options.force); !destination)
     {
-        return std::unexpected(FromStatus(destination.error()));
+        return FromStatus(destination.error());
     }
 
     unsigned threads = options.threads;
@@ -153,11 +148,11 @@ Result<WriteStats> Pack(const std::string_view source_dir, const std::string_vie
     BlockStore store(threads, CompressionConfig{ToInternal(options.compression), level.value()});
     if (auto status = store.Scan(std::string(source_dir), true, options.filter_junk); !status)
     {
-        return std::unexpected(FromStatus(status.error()));
+        return FromStatus(status.error());
     }
     if (auto status = store.PackPipeline(std::string(archive_path), options.force); !status)
     {
-        return std::unexpected(FromStatus(status.error()));
+        return FromStatus(status.error());
     }
 
     const FileStats stats = store.GetFileStats();

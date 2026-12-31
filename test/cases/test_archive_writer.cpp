@@ -7,6 +7,7 @@
 #include <ctar/reader.h>
 #include <ctar/writer.h>
 
+#include "src/core/api_error.h"
 #include "src/core/block_store.h"
 #include "src/core/options.h"
 
@@ -218,6 +219,31 @@ namespace ctar
         EXPECT_FALSE(fs::exists(fixture.archive));
 
         fixture.Cleanup();
+    }
+
+    TEST(ApiErrorHelpers, ReturnCategorySpecificUnexpected)
+    {
+        EXPECT_EQ(detail::ApiError::NotFound("not found").error().code, ErrorCode::kNotFound);
+        EXPECT_EQ(detail::ApiError::InvalidArgument("invalid").error().code, ErrorCode::kInvalidArgument);
+        EXPECT_EQ(detail::ApiError::Corruption("corrupt").error().code, ErrorCode::kCorruption);
+        EXPECT_EQ(detail::ApiError::Io("io").error().code, ErrorCode::kIo);
+        EXPECT_EQ(detail::ApiError::TooLarge("large").error().code, ErrorCode::kTooLarge);
+        EXPECT_EQ(detail::ApiError::Unsupported("unsupported").error().code, ErrorCode::kUnsupported);
+        EXPECT_EQ(detail::ApiError::Runtime("runtime").error().code, ErrorCode::kRuntimeError);
+        EXPECT_EQ(detail::ApiError::Runtime("runtime").error().message, "runtime");
+    }
+
+    TEST(ApiErrorHelpers, MapInternalStatusTypes)
+    {
+        EXPECT_EQ(detail::FromStatus(ErrorStatus(ErrorType::kNotFound, "x")).error().code, ErrorCode::kNotFound);
+        EXPECT_EQ(detail::FromStatus(ErrorStatus(ErrorType::kCorruption, "x")).error().code, ErrorCode::kCorruption);
+        EXPECT_EQ(detail::FromStatus(ErrorStatus(ErrorType::kNotSupported, "x")).error().code, ErrorCode::kUnsupported);
+        EXPECT_EQ(detail::FromStatus(ErrorStatus(ErrorType::kInvalidArgument, "x")).error().code,
+                  ErrorCode::kInvalidArgument);
+        EXPECT_EQ(detail::FromStatus(ErrorStatus(ErrorType::kIoError, "x")).error().code, ErrorCode::kIo);
+        EXPECT_EQ(detail::FromStatus(ErrorStatus(ErrorType::kRuntimeError, "x")).error().code,
+                  ErrorCode::kRuntimeError);
+        EXPECT_EQ(detail::FromStatus(ErrorStatus(ErrorType::kIoError, "message")).error().message, "message");
     }
 
 } // namespace ctar

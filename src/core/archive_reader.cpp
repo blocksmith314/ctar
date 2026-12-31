@@ -23,8 +23,8 @@ namespace ctar
 
 namespace
 {
+    using detail::ApiError;
     using detail::FromStatus;
-    using detail::MakeError;
 
     /// Normalizes a virtual archive path: leading slash optional, empty
     /// components collapsed, "." and ".." rejected.
@@ -42,8 +42,7 @@ namespace
             {
                 if (part == "." || part == "..")
                 {
-                    return std::unexpected(
-                        MakeError(ErrorCode::kInvalidArgument, std::format("invalid path '{}'", path)));
+                    return ApiError::InvalidArgument(std::format("invalid path '{}'", path));
                 }
                 normalized.push_back('/');
                 normalized.append(part);
@@ -108,7 +107,7 @@ struct ArchiveReader::Impl
         const auto root_path = handle.GetDirPathByDirId(kRootDirId);
         if (!root_path)
         {
-            return std::unexpected(FromStatus(root_path.error()));
+            return FromStatus(root_path.error());
         }
         root_stored_path = std::string(root_path.value());
         dir_path_to_id.emplace("/", kRootDirId);
@@ -125,22 +124,20 @@ struct ArchiveReader::Impl
             const auto stored = handle.GetDirPathByDirId(dir_id);
             if (!stored)
             {
-                return std::unexpected(FromStatus(stored.error()));
+                return FromStatus(stored.error());
             }
             const fs::path relative = fs::path(stored.value()).lexically_normal().lexically_relative(root_fs);
             if (relative.is_absolute())
             {
-                return std::unexpected(
-                    MakeError(ErrorCode::kCorruption,
-                              std::format("directory path '{}' is outside the archive root", stored.value())));
+                return ApiError::Corruption(
+                    std::format("directory path '{}' is outside the archive root", stored.value()));
             }
             for (const auto& component : relative)
             {
                 if (component == "." || component == "..")
                 {
-                    return std::unexpected(
-                        MakeError(ErrorCode::kCorruption,
-                                  std::format("directory path '{}' escapes the archive root", stored.value())));
+                    return ApiError::Corruption(
+                        std::format("directory path '{}' escapes the archive root", stored.value()));
                 }
             }
             std::string virtual_path;
@@ -154,8 +151,7 @@ struct ArchiveReader::Impl
             }
             if (!dir_path_to_id.emplace(virtual_path, dir_id).second)
             {
-                return std::unexpected(
-                    MakeError(ErrorCode::kCorruption, std::format("duplicate directory path '{}'", virtual_path)));
+                return ApiError::Corruption(std::format("duplicate directory path '{}'", virtual_path));
             }
             dir_id_to_path.emplace(dir_id, std::move(virtual_path));
         }
@@ -168,17 +164,15 @@ struct ArchiveReader::Impl
                 const auto name = handle.GetFileNameByFileId(file_id);
                 if (!name)
                 {
-                    return std::unexpected(FromStatus(name.error()));
+                    return FromStatus(name.error());
                 }
                 if (!IsValidPathComponent(name.value()))
                 {
-                    return std::unexpected(
-                        MakeError(ErrorCode::kCorruption, std::format("invalid file name '{}'", name.value())));
+                    return ApiError::Corruption(std::format("invalid file name '{}'", name.value()));
                 }
                 if (!names.emplace(name.value(), file_id).second)
                 {
-                    return std::unexpected(
-                        MakeError(ErrorCode::kCorruption, std::format("duplicate file name '{}'", name.value())));
+                    return ApiError::Corruption(std::format("duplicate file name '{}'", name.value()));
                 }
             }
         }
@@ -190,17 +184,14 @@ struct ArchiveReader::Impl
             const auto dir_path = dir_id_to_path.find(dir_entry.first);
             if (dir_path == dir_id_to_path.end())
             {
-                return std::unexpected(MakeError(
-                    ErrorCode::kCorruption, std::format("directory {} has no path", dir_entry.first)));
+                return ApiError::Corruption(std::format("directory {} has no path", dir_entry.first));
             }
             for (const auto& file_entry : dir_entry.second)
             {
                 const std::string full_path = JoinPath(dir_path->second, file_entry.first);
                 if (dir_path_to_id.contains(full_path))
                 {
-                    return std::unexpected(MakeError(
-                        ErrorCode::kCorruption,
-                        std::format("path '{}' is both a file and a directory", full_path)));
+                    return ApiError::Corruption(std::format("path '{}' is both a file and a directory", full_path));
                 }
             }
         }
@@ -230,17 +221,17 @@ struct ArchiveReader::Impl
         const auto parent_it = dir_path_to_id.find(parent);
         if (parent_it == dir_path_to_id.end())
         {
-            return std::unexpected(MakeError(ErrorCode::kNotFound, std::format("no such path '{}'", path)));
+            return ApiError::NotFound(std::format("no such path '{}'", path));
         }
         const auto dir_files = file_name_to_id.find(parent_it->second);
         if (dir_files == file_name_to_id.end())
         {
-            return std::unexpected(MakeError(ErrorCode::kNotFound, std::format("no such path '{}'", path)));
+            return ApiError::NotFound(std::format("no such path '{}'", path));
         }
         const auto file_it = dir_files->second.find(name);
         if (file_it == dir_files->second.end())
         {
-            return std::unexpected(MakeError(ErrorCode::kNotFound, std::format("no such path '{}'", path)));
+            return ApiError::NotFound(std::format("no such path '{}'", path));
         }
         return Resolved{file_it->second, false, path};
     }
@@ -252,8 +243,7 @@ struct ArchiveReader::Impl
         const auto record = records.find(id);
         if (record == records.end())
         {
-            return std::unexpected(
-                MakeError(ErrorCode::kCorruption, std::format("entry {} has no metadata record", id)));
+            return ApiError::Corruption(std::format("entry {} has no metadata record", id));
         }
         const EntryMeta& meta = record->second.entry_meta;
         Entry entry;
@@ -274,23 +264,20 @@ struct ArchiveReader::Impl
         const auto record = records.find(file_id);
         if (record == records.end())
         {
-            return std::unexpected(
-                MakeError(ErrorCode::kCorruption, std::format("file {} has no metadata record", file_id)));
+            return ApiError::Corruption(std::format("file {} has no metadata record", file_id));
         }
         const EntryMeta& entry = record->second.entry_meta;
 
         const auto block_it = block_by_id.find(entry.block_id);
         if (block_it == block_by_id.end())
         {
-            return std::unexpected(
-                MakeError(ErrorCode::kCorruption, std::format("file {} names unknown block {}", file_id, entry.block_id)));
+            return ApiError::Corruption(std::format("file {} names unknown block {}", file_id, entry.block_id));
         }
         const DataBlockMeta& block = *block_it->second;
         const auto file_it = std::lower_bound(block.file_ids.begin(), block.file_ids.end(), file_id);
         if (file_it == block.file_ids.end() || *file_it != file_id)
         {
-            return std::unexpected(
-                MakeError(ErrorCode::kCorruption, std::format("block {} does not contain file {}", block.block_id, file_id)));
+            return ApiError::Corruption(std::format("block {} does not contain file {}", block.block_id, file_id));
         }
         const size_t index = static_cast<size_t>(file_it - block.file_ids.begin());
         const uint64_t original_size = block.file_orig_sizes[index];
@@ -300,10 +287,9 @@ struct ArchiveReader::Impl
         if (options.max_file_size > 0 &&
             (original_size > options.max_file_size || stored_size > options.max_file_size))
         {
-            return std::unexpected(MakeError(
-                ErrorCode::kTooLarge,
+            return ApiError::TooLarge(
                 std::format("file is {} bytes ({} stored), above the configured limit of {} bytes", original_size,
-                            stored_size, options.max_file_size)));
+                            stored_size, options.max_file_size));
         }
 
         std::unique_ptr<char[]> stored;
@@ -314,7 +300,7 @@ struct ArchiveReader::Impl
                 read_file->RandomRead(entry.file_offset, static_cast<size_t>(stored_size), stored.get());
             if (!read_status || read_status.value() != stored_size)
             {
-                return std::unexpected(MakeError(ErrorCode::kIo, "failed to read file data from the archive"));
+                return ApiError::Io("failed to read file data from the archive");
             }
         }
 
@@ -334,7 +320,7 @@ struct ArchiveReader::Impl
                                                                         stored_size, original_size);
                 if (decompressed_size != original_size)
                 {
-                    return std::unexpected(MakeError(ErrorCode::kCorruption, "failed to decompress file data"));
+                    return ApiError::Corruption("failed to decompress file data");
                 }
                 stored.reset();
                 hash = XXH64(data.get(), original_size, kHashSeed);
@@ -342,8 +328,7 @@ struct ArchiveReader::Impl
         }
         if (hash != block.file_hashes[index])
         {
-            return std::unexpected(
-                MakeError(ErrorCode::kCorruption, "file data does not match the recorded hash"));
+            return ApiError::Corruption("file data does not match the recorded hash");
         }
         return ArchiveReader::MakeBuffer(std::move(data), static_cast<size_t>(original_size));
     }
@@ -375,7 +360,7 @@ Result<size_t> File::ReadAt(const uint64_t offset, const std::span<char> dst) co
     const uint64_t size = Size();
     if (offset > size)
     {
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, "offset is past the end of the file"));
+        return ApiError::InvalidArgument("offset is past the end of the file");
     }
     const size_t available = static_cast<size_t>(size - offset);
     const size_t count = std::min(dst.size(), available);
@@ -404,12 +389,12 @@ Result<ArchiveReader> ArchiveReader::Open(std::string archive_path, const Reader
     // validation still checks the structural LZ4 bounds with no size budget.
     if (auto status = impl->store.RestoreBlocksFromPack(archive_path, 0); !status)
     {
-        return std::unexpected(FromStatus(status.error()));
+        return FromStatus(status.error());
     }
     auto read_file = NewPosixReadFile(archive_path);
     if (!read_file)
     {
-        return std::unexpected(FromStatus(read_file.error()));
+        return FromStatus(read_file.error());
     }
     impl->read_file = std::move(read_file.value());
     if (auto built = impl->BuildIndexes(); !built)
@@ -423,7 +408,7 @@ Result<std::vector<Entry>> ArchiveReader::List(const std::string_view dir, const
 {
     if (!impl_)
     {
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, "reader is not open"));
+        return ApiError::InvalidArgument("reader is not open");
     }
     auto resolved = impl_->Resolve(dir);
     if (!resolved)
@@ -432,7 +417,7 @@ Result<std::vector<Entry>> ArchiveReader::List(const std::string_view dir, const
     }
     if (!resolved->is_dir)
     {
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, std::format("'{}' is not a directory", dir)));
+        return ApiError::InvalidArgument(std::format("'{}' is not a directory", dir));
     }
 
     const auto& handle = impl_->store.GetPackFileHandle();
@@ -444,8 +429,7 @@ Result<std::vector<Entry>> ArchiveReader::List(const std::string_view dir, const
         const auto dir_path_it = impl_->dir_id_to_path.find(dir_id);
         if (dir_path_it == impl_->dir_id_to_path.end())
         {
-            return std::unexpected(
-                MakeError(ErrorCode::kCorruption, std::format("directory {} has no path", dir_id)));
+            return ApiError::Corruption(std::format("directory {} has no path", dir_id));
         }
         const std::string& dir_path = dir_path_it->second;
 
@@ -454,8 +438,7 @@ Result<std::vector<Entry>> ArchiveReader::List(const std::string_view dir, const
             const auto child_path = impl_->dir_id_to_path.find(child_id);
             if (child_path == impl_->dir_id_to_path.end())
             {
-                return std::unexpected(
-                    MakeError(ErrorCode::kCorruption, std::format("directory {} has no path", child_id)));
+                return ApiError::Corruption(std::format("directory {} has no path", child_id));
             }
             auto entry = impl_->MakeEntry(child_id, true, child_path->second);
             if (!entry)
@@ -473,7 +456,7 @@ Result<std::vector<Entry>> ArchiveReader::List(const std::string_view dir, const
             const auto name = handle.GetFileNameByFileId(child_id);
             if (!name)
             {
-                return std::unexpected(FromStatus(name.error()));
+                return FromStatus(name.error());
             }
             auto entry = impl_->MakeEntry(child_id, false, JoinPath(dir_path, name.value()));
             if (!entry)
@@ -491,7 +474,7 @@ Result<Entry> ArchiveReader::Stat(const std::string_view path) const
 {
     if (!impl_)
     {
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, "reader is not open"));
+        return ApiError::InvalidArgument("reader is not open");
     }
     auto resolved = impl_->Resolve(path);
     if (!resolved)
@@ -505,7 +488,7 @@ Result<File> ArchiveReader::OpenFile(const std::string_view path) const
 {
     if (!impl_)
     {
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, "reader is not open"));
+        return ApiError::InvalidArgument("reader is not open");
     }
     auto resolved = impl_->Resolve(path);
     if (!resolved)
@@ -514,7 +497,7 @@ Result<File> ArchiveReader::OpenFile(const std::string_view path) const
     }
     if (resolved->is_dir)
     {
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, std::format("'{}' is a directory", path)));
+        return ApiError::InvalidArgument(std::format("'{}' is a directory", path));
     }
     auto data = impl_->ReadFileById(resolved->id);
     if (!data)
@@ -528,7 +511,7 @@ Result<std::shared_ptr<const Buffer>> ArchiveReader::ReadFile(const std::string_
 {
     if (!impl_)
     {
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, "reader is not open"));
+        return ApiError::InvalidArgument("reader is not open");
     }
     auto resolved = impl_->Resolve(path);
     if (!resolved)
@@ -537,7 +520,7 @@ Result<std::shared_ptr<const Buffer>> ArchiveReader::ReadFile(const std::string_
     }
     if (resolved->is_dir)
     {
-        return std::unexpected(MakeError(ErrorCode::kInvalidArgument, std::format("'{}' is a directory", path)));
+        return ApiError::InvalidArgument(std::format("'{}' is a directory", path));
     }
     return impl_->ReadFileById(resolved->id);
 }
