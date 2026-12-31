@@ -1,6 +1,8 @@
 #ifndef CTAR_API_ERROR_H
 #define CTAR_API_ERROR_H
 
+#include <cassert>
+#include <cstdlib>
 #include <expected>
 #include <string>
 #include <utility>
@@ -11,28 +13,6 @@
 
 namespace ctar::detail
 {
-    inline ErrorCode MapErrorType(const ErrorType type) noexcept
-    {
-        switch (type)
-        {
-        case ErrorType::kNotFound:
-            return ErrorCode::kNotFound;
-        case ErrorType::kCorruption:
-            return ErrorCode::kCorruption;
-        case ErrorType::kNotSupported:
-            return ErrorCode::kUnsupported;
-        case ErrorType::kInvalidArgument:
-            return ErrorCode::kInvalidArgument;
-        case ErrorType::kIoError:
-            return ErrorCode::kIo;
-        case ErrorType::kRuntimeError:
-            return ErrorCode::kRuntimeError;
-        case ErrorType::kSuccess:
-            break;
-        }
-        return ErrorCode::kRuntimeError;
-    }
-
     struct ApiError
     {
         [[nodiscard]] static std::unexpected<Error> NotFound(std::string message)
@@ -73,7 +53,27 @@ namespace ctar::detail
 
     [[nodiscard]] inline std::unexpected<Error> FromStatus(const ErrorStatus& status)
     {
-        return std::unexpected<Error>(Error{MapErrorType(status.type()), status.err_message});
+        switch (status.type())
+        {
+        case ErrorType::kNotFound:
+            return ApiError::NotFound(status.err_message);
+        case ErrorType::kCorruption:
+            return ApiError::Corruption(status.err_message);
+        case ErrorType::kNotSupported:
+            return ApiError::Unsupported(status.err_message);
+        case ErrorType::kInvalidArgument:
+            return ApiError::InvalidArgument(status.err_message);
+        case ErrorType::kIoError:
+            return ApiError::Io(status.err_message);
+        case ErrorType::kRuntimeError:
+            return ApiError::Runtime(status.err_message);
+        case ErrorType::kSuccess:
+            break;
+        }
+        // Successful statuses are represented by expected's value state, so
+        // FromStatus must only receive a failed ErrorStatus.
+        assert(false && "FromStatus called with a successful ErrorStatus");
+        std::abort();
     }
 } // namespace ctar::detail
 
