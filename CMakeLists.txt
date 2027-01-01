@@ -22,6 +22,7 @@ option(BUILD_TEST "Build unit tests" ON)
 option(BUILD_BENCHMARKS "Enable benchmarks" OFF)
 option(BUILD_ASAN "Enable AddressSanitizer + UBSan for the whole build" OFF)
 option(BUILD_TSAN "Enable ThreadSanitizer for the whole build" OFF)
+option(BUILD_FUZZERS "Build libFuzzer targets (Clang only)" OFF)
 option(BUILD_PYTHON "Build the Python extension module" OFF)
 
 # Python builds promise macOS 13.3+, matching the C++ release artifacts. Default
@@ -105,6 +106,22 @@ if (BUILD_TSAN)
     endif ()
 endif ()
 
+# libFuzzer targets: Clang-only, with ASan + UBSan instrumentation for the
+# library objects as well as the fuzz harness.
+if (BUILD_FUZZERS AND (BUILD_ASAN OR BUILD_TSAN))
+    message(FATAL_ERROR "BUILD_FUZZERS cannot be combined with BUILD_ASAN or BUILD_TSAN")
+endif ()
+if (BUILD_FUZZERS)
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(STATUS "==== libFuzzer + AddressSanitizer + UBSan enabled ====")
+        add_compile_options(-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer
+                -fno-sanitize-recover=undefined)
+        add_link_options(-fsanitize=address,undefined)
+    else ()
+        message(FATAL_ERROR "BUILD_FUZZERS requires Clang with libFuzzer support (compiler: ${CMAKE_CXX_COMPILER_ID})")
+    endif ()
+endif ()
+
 # ========= Core Library =========
 set(CORE_SOURCES
         src/core/archive_reader.cpp
@@ -137,6 +154,17 @@ set_target_properties(${PROJECT_NAME}_lib PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         OUTPUT_NAME ${PROJECT_NAME}
         EXPORT_NAME ${PROJECT_NAME})
+
+# ========= Fuzzers =========
+if (BUILD_FUZZERS)
+    add_executable(fuzz_archive_metadata fuzz/fuzz_archive_metadata.cpp)
+    target_compile_options(fuzz_archive_metadata PRIVATE ${PROJECT_WARNING_FLAGS})
+    target_include_directories(fuzz_archive_metadata PRIVATE
+            $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
+    )
+    target_link_libraries(fuzz_archive_metadata PRIVATE ${PROJECT_NAME}_lib)
+    target_link_options(fuzz_archive_metadata PRIVATE -fsanitize=fuzzer)
+endif ()
 
 # ========= CLI =========
 if (BUILD_CLI)

@@ -485,6 +485,18 @@ GCC and Clang (including AppleClang) are supported. Do not use it for release bu
 concurrent unpack paths. It cannot be combined with `BUILD_ASAN`; the CI job `Linux / GCC 14 (TSan)`
 runs this configuration on every pull request.
 
+`BUILD_FUZZERS=ON` builds the Clang libFuzzer target `fuzz_archive_metadata` with ASan and UBSan
+instrumentation. It requires Clang and cannot be combined with `BUILD_ASAN` or `BUILD_TSAN`. The CI job
+`Linux / Clang 19 (libFuzzer)` runs a short smoke run on every pull request:
+
+```shell
+cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DBUILD_TEST=OFF -DBUILD_CLI=OFF -DBUILD_FUZZERS=ON
+cmake --build build-fuzz --target fuzz_archive_metadata
+./build-fuzz/fuzz_archive_metadata -max_len=65536 -timeout=10 -runs=2000
+```
+
 ## License
 
 `ctar` is released under the Apache License (Version 2.0). Some of the third-party components included in `ctar` may

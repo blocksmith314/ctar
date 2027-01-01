@@ -307,6 +307,40 @@ jobs:
         with:
           category: "/language:cpp"
 
+  fuzzer:
+    name: Linux / Clang 19 (libFuzzer)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-19 libstdc++-14-dev
+
+      - name: Cache third-party sources
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: third-party-ubuntu-24.04-clang-19-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_C_COMPILER=clang-19
+          -DCMAKE_CXX_COMPILER=clang++-19
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TEST=OFF
+          -DBUILD_CLI=OFF
+          -DBUILD_BENCHMARKS=OFF
+          -DBUILD_FUZZERS=ON
+
+      - name: Build
+        run: cmake --build build --target fuzz_archive_metadata
+
+      - name: Run fuzzer smoke test
+        run: ./build/fuzz_archive_metadata -max_len=65536 -timeout=10 -runs=2000
+
   script-check:
     name: Shell script syntax
     runs-on: ubuntu-24.04
