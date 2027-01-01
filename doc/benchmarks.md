@@ -8,7 +8,7 @@ not part of the repository.
 ## Method
 
 - Release build, `scripts/perf_gate.sh --ref <previous release tag> --runs 10 --mode both`.
-- Dataset: a source tree with about 96k files and 2 GB of data.
+- Dataset: the Linux source tree (about 96k files and 2 GB of data).
 - `-t 8 -c lz4`; hyperfine mean wall time; peak RSS reported by hyperfine.
 - Numbers are machine-specific (macOS arm64 / Apple Silicon in the rows below).
   Compare rows measured on the same machine.
@@ -17,9 +17,13 @@ not part of the repository.
 
 | measured | release / ref | commit | pack time | pack peak RSS | unpack time | unpack peak RSS |
 |---|---|---|---|---|---|---|
+| 2027-01-01 | v1.2.0 | `06b7eb1` | 5.095 s | 874.2 MiB | 6.203 s | 783.0 MiB |
 | 2026-11-22 | v1.1.1 | `603993d` | 3.557 s | 851.6 MiB | 4.442 s | 768.8 MiB |
 | 2026-11-22 | main (pre-#93) | `0bdcdc5` | 3.537 s | 926.6 MiB | 4.343 s | 781.0 MiB |
 | 2026-11-22 | main (post-#93) | `afdeb6b` | 3.61-3.74 s | 852-878 MiB | - | - |
+
+The v1.2.0 row was measured against `v1.1.1` in the same run: the `v1.1.1` baseline was
+4.926 s / 855.9 MiB pack and 6.051 s / 868.9 MiB unpack. Both changes stayed below the 5% gate threshold.
 
 A second pack-only run measured the pre-#93 main at 3.632 s / 890.4 MiB
 (v1.1.1: 3.559 s / 857.8 MiB). #93 traced the ~4-9% pack-RSS drift to redundant

@@ -44,8 +44,8 @@ namespace ctar
     // into project(VERSION ...), so the CLI, ctar.pc and ctarConfigVersion.cmake
     // all agree.
     constexpr uint8_t kToolVersionMajor = 1;
-    constexpr uint8_t kToolVersionMinor = 1;
-    constexpr uint8_t kToolVersionPatch = 1;
+    constexpr uint8_t kToolVersionMinor = 2;
+    constexpr uint8_t kToolVersionPatch = 0;
 
     // On-disk archive format version, stamped into every archive header.
     // Bump this ONLY when the byte layout changes -- never to match the tool
@@ -62,7 +62,7 @@ namespace ctar
     inline constexpr Version kFileFormatVersion{kFileFormatVersionMajor, kFileFormatVersionMinor,
                                                 kFileFormatVersionPatch};
 
-    /// @brief Human-readable tool version, e.g. "1.1.1".
+    /// @brief Human-readable tool version, e.g. "1.2.0".
     /// This is defined in the library (not inline) so a consumer that calls it
     /// links against libctar and cannot succeed with headers alone.
     [[nodiscard]] std::string VersionString();

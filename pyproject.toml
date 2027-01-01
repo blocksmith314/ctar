@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "ctar"
-version = "1.1.1"
+version = "1.2.0"
 description = "Python bindings for the ctar archive format"
 readme = "README.md"
 requires-python = ">=3.8"
