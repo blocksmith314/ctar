@@ -459,6 +459,18 @@ cmake --build build-asan
 `BUILD_TSAN=ON` 会为库、CLI 和测试启用 ThreadSanitizer，用于检查线程池和并发解包路径；
 它不能与 `BUILD_ASAN` 同时启用。CI 在每个 PR 上运行该配置（`Linux / GCC 14 (TSan)`）。
 
+`BUILD_FUZZERS=ON` 会使用 Clang 构建 libFuzzer 目标 `fuzz_archive_metadata`，并启用 ASan 和 UBSan；
+它需要 Clang，且不能与 `BUILD_ASAN` 或 `BUILD_TSAN` 同时启用。CI 任务 `Linux / Clang 19 (libFuzzer)`
+会在每个 PR 上运行一次短时 smoke：
+
+```shell
+cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DBUILD_TEST=OFF -DBUILD_CLI=OFF -DBUILD_FUZZERS=ON
+cmake --build build-fuzz --target fuzz_archive_metadata
+./build-fuzz/fuzz_archive_metadata -max_len=65536 -timeout=10 -runs=2000
+```
+
 ## License
 
 `ctar` 遵循 Apache License (Version 2.0) 开源许可证。`ctar` 包含的部分第三方组件可能遵循其它开源许可证。相关详细信息可以查看 NOTICE 文件。
