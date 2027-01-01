@@ -467,9 +467,12 @@ cmake --build build-asan
 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DBUILD_TEST=OFF -DBUILD_CLI=OFF -DBUILD_FUZZERS=ON
-cmake --build build-fuzz --target fuzz_archive_metadata
-./build-fuzz/fuzz_archive_metadata -max_len=65536 -timeout=10 -runs=2000
+cmake --build build-fuzz --target fuzz_archive_metadata fuzz_seed_corpus
+./build-fuzz/fuzz_seed_corpus /tmp/ctar-fuzz-corpus
+./build-fuzz/fuzz_archive_metadata /tmp/ctar-fuzz-corpus -max_len=65536 -timeout=10 -runs=2000
 ```
+
+seed corpus 由当前序列化结构生成；如果归档格式发生变化，重新运行 `fuzz_seed_corpus` 即可刷新。
 
 ## License
 

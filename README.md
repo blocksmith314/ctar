@@ -493,9 +493,12 @@ instrumentation. It requires Clang and cannot be combined with `BUILD_ASAN` or `
 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DBUILD_TEST=OFF -DBUILD_CLI=OFF -DBUILD_FUZZERS=ON
-cmake --build build-fuzz --target fuzz_archive_metadata
-./build-fuzz/fuzz_archive_metadata -max_len=65536 -timeout=10 -runs=2000
+cmake --build build-fuzz --target fuzz_archive_metadata fuzz_seed_corpus
+./build-fuzz/fuzz_seed_corpus /tmp/ctar-fuzz-corpus
+./build-fuzz/fuzz_archive_metadata /tmp/ctar-fuzz-corpus -max_len=65536 -timeout=10 -runs=2000
 ```
+
+The seed corpus is generated from the current serialization structs; rerun `fuzz_seed_corpus` if the archive format changes.
 
 ## License
 

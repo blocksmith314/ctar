@@ -336,10 +336,13 @@ jobs:
           -DBUILD_FUZZERS=ON
 
       - name: Build
-        run: cmake --build build --target fuzz_archive_metadata
+        run: cmake --build build --target fuzz_archive_metadata fuzz_seed_corpus
+
+      - name: Generate seed corpus
+        run: ./build/fuzz_seed_corpus "$RUNNER_TEMP/ctar-fuzz-corpus"
 
       - name: Run fuzzer smoke test
-        run: ./build/fuzz_archive_metadata -max_len=65536 -timeout=10 -runs=2000
+        run: ./build/fuzz_archive_metadata "$RUNNER_TEMP/ctar-fuzz-corpus" -max_len=65536 -timeout=10 -runs=2000
 
   script-check:
     name: Shell script syntax

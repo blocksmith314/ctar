@@ -164,6 +164,13 @@ if (BUILD_FUZZERS)
     )
     target_link_libraries(fuzz_archive_metadata PRIVATE ${PROJECT_NAME}_lib)
     target_link_options(fuzz_archive_metadata PRIVATE -fsanitize=fuzzer)
+
+    add_executable(fuzz_seed_corpus fuzz/seed_corpus.cpp)
+    target_compile_options(fuzz_seed_corpus PRIVATE ${PROJECT_WARNING_FLAGS})
+    target_include_directories(fuzz_seed_corpus PRIVATE
+            $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
+    )
+    target_link_libraries(fuzz_seed_corpus PRIVATE ${PROJECT_NAME}_lib)
 endif ()
 
 # ========= CLI =========
