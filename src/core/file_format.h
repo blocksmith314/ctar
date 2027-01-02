@@ -231,20 +231,6 @@ namespace ctar
         [[nodiscard]] static constexpr size_t SerializedSize() noexcept { return kSerializedSize; }
     };
 
-    /// 1.0.0 header: 16 bytes, metadata region follows immediately.
-    struct LegacyPackFileHeader
-    {
-        static constexpr size_t kSerializedSize = 16;
-
-        uint32_t magic_number = kMagicNumber;
-        Version file_format_version{1, 0, 0};
-        uint64_t file_meta_size = 0;
-
-        LegacyPackFileHeader() = default;
-        Status Deserialize(const char*& ptr, const char* end);
-        [[nodiscard]] static constexpr size_t SerializedSize() noexcept { return kSerializedSize; }
-    };
-
     struct PackFileMeta
     {
         uint64_t file_count = 0;
@@ -347,7 +333,7 @@ namespace ctar
         ///         - file_count: number of stored files
         ///         - file_data_original_size: original uncompressed total size
         ///         - file_data_compressed_size: compressed payload total size
-        ///         - block_padding_size: block-region padding bytes (0 for archives without per-block padding)
+        ///         - block_padding_size: block-region padding bytes (must be 0 in format 1.1.0)
         [[nodiscard]] FileStats GetFileStats() const
         {
             return {pack_file_meta_.file_count, pack_file_meta_.file_data_original_size,
@@ -452,9 +438,9 @@ namespace ctar
         /// @param compressed_size compressed size inside pack file
         void SetFileEntryMeta(entry_id_t file_id, uint64_t block_id, uint64_t file_offset, uint64_t compressed_size);
 
-        /// @brief Set actual compressed payload bytes, compute block‑region padding bytes
+        /// @brief Set actual compressed payload bytes and compute block-region padding bytes
         /// @param compressed_bytes Real size of compressed payload data
-        /// @param block_region_size Total size of block region (payload + padding)
+        /// @param block_region_size Total size of block region (payload + padding; padding must be 0 in 1.1.0)
         void SetCompressedAndPaddingBytes(const uint64_t compressed_bytes, const uint64_t block_region_size)
         {
             pack_file_meta_.file_data_compressed_size = compressed_bytes;

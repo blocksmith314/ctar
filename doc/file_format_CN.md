@@ -88,7 +88,7 @@ data_block_meta[data_block_count]
 | 1 | 8 | `file_count` |
 | 2 | 8 | `file_data_original_size` |
 | 3 | 8 | `file_data_compressed_size` |
-| 4 | 8 | `block_padding_size`（1.1.0 为 0；1.0.0 旧归档可能非 0） |
+| 4 | 8 | `block_padding_size`（1.1.0 必须为 0） |
 | 5 | 8 + n | `dir_name_data`：`u64 length` + `length` 个原始字节 |
 | 6 | 8 + n | `file_name_data`：`u64 length` + `length` 个原始字节 |
 | 7 | map | `dir_entry_records` |
@@ -172,24 +172,5 @@ data_block_meta[data_block_count]
 
 `file_format_version` 是 `u32`：`major` 位于第 0..7 位，`minor` 位于 8..15 位，`patch` 位于 16..23 位，
 `reserved` 位于 24..31 位。当前值为 `1.1.0`（`0x00000101`）。reader 拒绝 major 大于支持版本、或 major
-相同但 minor 更大的归档；patch 被忽略。任何修改本节布局的改动都必须提升 `kFileFormatVersion`。
-
-### 1.0.0 布局（仍可读取）
-
-1.0.0 使用 16 字节 header，并把 metadata 放在文件开头：
-
-```text
-[16 字节 header]
-[metadata 区，4K 对齐]
-[file data blocks]
-[magic_number]
-```
-
-| 偏移 | 大小 | 字段 |
-|---|---|---|
-| 0 | 4 | `magic_number` |
-| 4 | 4 | `file_format_version` |
-| 8 | 8 | `file_meta_size`（metadata 区大小减去 16） |
-
-reader 必须依据 metadata 中的 `block_file_offset` / `block_size` 读取；旧归档可能有逐块 padding，且
-`padding_size` 非 0。1.0.0 的 metadata 从不压缩。
+相同但 minor 更大的归档；patch 被忽略。major 小于支持版本、或 major 相同但 minor 更小的归档（包括 1.0.0）
+会以不支持的格式被拒绝。任何修改本节布局的改动都必须提升 `kFileFormatVersion`。

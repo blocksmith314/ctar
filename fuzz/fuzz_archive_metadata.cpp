@@ -36,11 +36,5 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, const size_t size)
         }
     }
 
-    {
-        const char* legacy_ptr = begin;
-        ctar::LegacyPackFileHeader legacy_header;
-        legacy_header.Deserialize(legacy_ptr, end);
-    }
-
     return 0;
 }

@@ -89,7 +89,7 @@ data_block_meta[data_block_count]
 | 1 | 8 | `file_count` |
 | 2 | 8 | `file_data_original_size` |
 | 3 | 8 | `file_data_compressed_size` |
-| 4 | 8 | `block_padding_size` (0 in 1.1.0; may be non-zero in 1.0.0 archives) |
+| 4 | 8 | `block_padding_size` (must be 0 in 1.1.0) |
 | 5 | 8 + n | `dir_name_data`: `u64 length` + `length` raw bytes |
 | 6 | 8 + n | `file_name_data`: `u64 length` + `length` raw bytes |
 | 7 | map | `dir_entry_records` |
@@ -174,25 +174,6 @@ The reader rejects archives that violate these cross-field invariants; a writer 
 
 `file_format_version` is a `u32`: `major` in bits 0..7, `minor` in 8..15, `patch` in 16..23, `reserved` in
 24..31. The current value is `1.1.0` (`0x00000101`). A reader rejects an archive whose major is greater than the
-supported one, or whose major is equal and minor is greater; the patch is ignored. Any change to the layout in
-this section must bump `kFileFormatVersion`.
-
-### 1.0.0 layout (still readable)
-
-1.0.0 archives use a 16-byte header and store the metadata at the front:
-
-```text
-[16-byte header]
-[metadata region, 4K-aligned]
-[file data blocks]
-[magic_number]
-```
-
-| offset | size | field |
-|---|---|---|
-| 0 | 4 | `magic_number` |
-| 4 | 4 | `file_format_version` |
-| 8 | 8 | `file_meta_size` (metadata region size minus 16) |
-
-Readers must follow `block_file_offset` and `block_size` from the metadata; old archives may have per-block
-padding and a non-zero `padding_size`. 1.0.0 metadata is never compressed.
+supported one, or whose major is equal and minor is greater; the patch is ignored. Archives with a major smaller
+than the supported one, or the same major with a smaller minor (including 1.0.0), are rejected as unsupported.
+Any change to the layout in this section must bump `kFileFormatVersion`.

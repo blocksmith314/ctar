@@ -65,21 +65,6 @@ namespace ctar
         EXPECT_EQ(dst.metadata_checksum, src.metadata_checksum);
     }
 
-    TEST(LegacyPackFileHeader, SerializeDeserialize)
-    {
-        std::string buf;
-        PutFixed32(&buf, kMagicNumber);
-        PutFixed32(&buf, Version(1, 0, 0).Encode());
-        PutFixed64(&buf, 4096);
-        const char* ptr = buf.data();
-        LegacyPackFileHeader header;
-        Status s = header.Deserialize(ptr, buf.data() + buf.size());
-        ASSERT_TRUE(s);
-        EXPECT_EQ(header.magic_number, kMagicNumber);
-        EXPECT_EQ(header.file_format_version.Encode(), Version(1, 0, 0).Encode());
-        EXPECT_EQ(header.file_meta_size, 4096);
-    }
-
     TEST(DataBlobMeta, SerializeDeserializeWithData)
     {
         DataBlockMeta src;

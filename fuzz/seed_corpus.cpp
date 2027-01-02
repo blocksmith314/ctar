@@ -68,15 +68,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::string legacy_bytes;
-    ctar::PutFixed32(&legacy_bytes, ctar::kMagicNumber);
-    ctar::PutFixed32(&legacy_bytes, ctar::Version{1, 0, 0}.Encode());
-    ctar::PutFixed64(&legacy_bytes, 0);
-    if (!WriteSeed(output_dir, "legacy_header.seed", legacy_bytes))
-    {
-        return 1;
-    }
-
     ctar::PackFileMeta meta;
     meta.file_count = 1;
     meta.file_data_original_size = 5;
