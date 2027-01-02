@@ -6,6 +6,9 @@
 #include <string>
 #include <string_view>
 
+#include <xxhash.h>
+
+#include "src/core/compress.h"
 #include "src/core/file_format.h"
 #include "src/utils/coding.h"
 
@@ -118,6 +121,64 @@ int main(int argc, char** argv)
     std::string block_bytes;
     block_meta.Serialize(&block_bytes);
     if (!WriteSeed(output_dir, "data_block_meta.seed", block_bytes))
+    {
+        return 1;
+    }
+
+    std::string restore_metadata = meta_bytes;
+    ctar::PutFixed64(&restore_metadata, 1);
+    restore_metadata += block_bytes;
+
+    const auto write_restore_seed = [&](const std::string_view file_name, const ctar::CompressionType compression_type,
+                                        const std::string& stored_bytes) -> bool
+    {
+        ctar::PackFileHeader restore_header;
+        restore_header.file_count = 1;
+        restore_header.directory_count = 1;
+        restore_header.block_count = 1;
+        restore_header.file_data_offset = ctar::PackFileHeader::kSerializedSize;
+        restore_header.file_data_original_size = 5;
+        restore_header.file_data_compressed_size = 5;
+        restore_header.file_data_compressed_type = static_cast<uint64_t>(ctar::CompressionType::kNone);
+        restore_header.metadata_offset = restore_header.file_data_offset + restore_header.file_data_compressed_size;
+        restore_header.metadata_original_size = restore_metadata.size();
+        restore_header.metadata_compressed_size = stored_bytes.size();
+        restore_header.metadata_compressed_type = static_cast<uint64_t>(compression_type);
+        restore_header.metadata_checksum = XXH64(restore_metadata.data(), restore_metadata.size(), ctar::kHashSeed);
+        restore_header.pack_file_size =
+            restore_header.metadata_offset + stored_bytes.size() + sizeof(ctar::kMagicNumber);
+        std::string seed_bytes;
+        restore_header.Serialize(&seed_bytes);
+        seed_bytes += stored_bytes;
+        return WriteSeed(output_dir, file_name, seed_bytes);
+    };
+
+    if (!write_restore_seed("restore_raw.seed", ctar::CompressionType::kNone, restore_metadata))
+    {
+        return 1;
+    }
+
+    const auto write_compressed_restore_seed = [&](const std::string_view file_name,
+                                                   const ctar::CompressionType compression_type,
+                                                   const int compression_param) -> bool
+    {
+        const uint64_t max_compressed_size =
+            ctar::compress::MaxCompressBufferSize(compression_type, restore_metadata.size());
+        std::string compressed(static_cast<size_t>(max_compressed_size), '\0');
+        const uint64_t compressed_size = ctar::compress::Compress(
+            compression_type, restore_metadata.data(), compressed.data(), restore_metadata.size(), compression_param);
+        if (compressed_size == 0 || compressed_size >= restore_metadata.size() ||
+            restore_metadata.size() / compressed_size > 255)
+        {
+            std::println(std::cerr, "failed to compress restore seed '{}'", file_name);
+            return false;
+        }
+        compressed.resize(static_cast<size_t>(compressed_size));
+        return write_restore_seed(file_name, compression_type, compressed);
+    };
+
+    if (!write_compressed_restore_seed("restore_lz4.seed", ctar::CompressionType::kLZ4, ctar::kLZ4AccDefault) ||
+        !write_compressed_restore_seed("restore_lz4hc.seed", ctar::CompressionType::kLZ4HC, ctar::kLZ4HCDefault))
     {
         return 1;
     }

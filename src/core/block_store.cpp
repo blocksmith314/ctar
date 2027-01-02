@@ -49,6 +49,71 @@ namespace ctar
                 type == static_cast<uint64_t>(CompressionType::kLZ4HC);
         }
 
+        Status ValidateMetadataStorageSizes(const PackFileHeader& header, const uint64_t max_metadata_size,
+                                            const std::string_view archive_label)
+        {
+            if (header.metadata_original_size == 0 || header.metadata_compressed_size == 0)
+            {
+                return error_corruption("corrupt archive '{}': impossible metadata sizes", archive_label);
+            }
+            // The metadata size is untrusted: compression can amplify a small region by
+            // up to 255x, and parsing allocates the full size plus the block metadata
+            // vector. Refuse it before allocating anything.
+            if (max_metadata_size > 0 && header.metadata_original_size > max_metadata_size)
+            {
+                return error_corruption("archive '{}': metadata size {} exceeds the configured limit {} "
+                                        "(use --max-metadata-size to raise it)",
+                                        archive_label, header.metadata_original_size, max_metadata_size);
+            }
+            const bool compressed_metadata =
+                header.metadata_compressed_type != static_cast<uint64_t>(CompressionType::kNone);
+            if (compressed_metadata)
+            {
+                // The stored buffer is allocated before decompression too, so it needs
+                // the same budget and the same LZ4 int bound as the output.
+                if (max_metadata_size > 0 && header.metadata_compressed_size > max_metadata_size)
+                {
+                    return error_corruption("archive '{}': stored metadata size {} exceeds the configured limit {} "
+                                            "(use --max-metadata-size to raise it)",
+                                            archive_label, header.metadata_compressed_size, max_metadata_size);
+                }
+                if (header.metadata_original_size > static_cast<uint64_t>(std::numeric_limits<int>::max()))
+                {
+                    return error_corruption("corrupt archive '{}': uncompressed metadata size {} exceeds the LZ4 limit",
+                                            archive_label, header.metadata_original_size);
+                }
+                if (header.metadata_compressed_size > static_cast<uint64_t>(std::numeric_limits<int>::max()))
+                {
+                    return error_corruption("corrupt archive '{}': compressed metadata size {} exceeds the LZ4 limit",
+                                            archive_label, header.metadata_compressed_size);
+                }
+                // Pack stores compressed metadata only when it is strictly smaller;
+                // equal or larger sizes are the raw/kNone fallback.
+                if (header.metadata_compressed_size >= header.metadata_original_size)
+                {
+                    return error_corruption(
+                        "corrupt archive '{}': compressed metadata is not smaller than its original size",
+                        archive_label);
+                }
+                if (header.metadata_original_size / header.metadata_compressed_size > 255)
+                {
+                    return error_corruption("corrupt archive '{}': impossible metadata compression ratio",
+                                            archive_label);
+                }
+            }
+            return {};
+        }
+
+        Status ValidateMetadataStorageEncoding(const PackFileHeader& header, const std::string_view archive_label)
+        {
+            if (header.metadata_compressed_type == static_cast<uint64_t>(CompressionType::kNone) &&
+                header.metadata_compressed_size != header.metadata_original_size)
+            {
+                return error_corruption("corrupt archive '{}': uncompressed metadata size mismatch", archive_label);
+            }
+            return {};
+        }
+
         /// Read the final 4 bytes of the archive and verify the trailing magic number.
         Status ValidateTrailingMagic(ReadFile& read_file, const uint64_t file_size, const std::string& pack_file_path)
         {
@@ -1884,62 +1949,19 @@ namespace ctar
             return error_corruption("corrupt archive '{}': metadata size {} exceeds the file size {}", pack_file_path,
                                     header.metadata_compressed_size, file_size);
         }
-        if (header.metadata_original_size == 0 || header.metadata_compressed_size == 0)
+        if (auto metadata_status = ValidateMetadataStorageSizes(header, max_metadata_size_, pack_file_path);
+            !metadata_status)
         {
-            return error_corruption("corrupt archive '{}': impossible metadata sizes", pack_file_path);
-        }
-        // The metadata size is untrusted: compression can amplify a small region by
-        // up to 255x, and parsing allocates the full size plus the block metadata
-        // vector. Refuse it before allocating anything.
-        if (max_metadata_size_ > 0 && header.metadata_original_size > max_metadata_size_)
-        {
-            return error_corruption("archive '{}': metadata size {} exceeds the configured limit {} "
-                                    "(use --max-metadata-size to raise it)",
-                                    pack_file_path, header.metadata_original_size, max_metadata_size_);
-        }
-        const bool compressed_metadata =
-            header.metadata_compressed_type != static_cast<uint64_t>(CompressionType::kNone);
-        if (compressed_metadata)
-        {
-            // The stored buffer is allocated before decompression too, so it needs
-            // the same budget and the same LZ4 int bound as the output.
-            if (max_metadata_size_ > 0 && header.metadata_compressed_size > max_metadata_size_)
-            {
-                return error_corruption("archive '{}': stored metadata size {} exceeds the configured limit {} "
-                                        "(use --max-metadata-size to raise it)",
-                                        pack_file_path, header.metadata_compressed_size, max_metadata_size_);
-            }
-            if (header.metadata_original_size > static_cast<uint64_t>(std::numeric_limits<int>::max()))
-            {
-                return error_corruption("corrupt archive '{}': uncompressed metadata size {} exceeds the LZ4 limit",
-                                        pack_file_path, header.metadata_original_size);
-            }
-            if (header.metadata_compressed_size > static_cast<uint64_t>(std::numeric_limits<int>::max()))
-            {
-                return error_corruption("corrupt archive '{}': compressed metadata size {} exceeds the LZ4 limit",
-                                        pack_file_path, header.metadata_compressed_size);
-            }
-            // Pack stores compressed metadata only when it is strictly smaller;
-            // equal or larger sizes are the raw/kNone fallback.
-            if (header.metadata_compressed_size >= header.metadata_original_size)
-            {
-                return error_corruption(
-                    "corrupt archive '{}': compressed metadata is not smaller than its original size", pack_file_path);
-            }
-            if (header.metadata_original_size / header.metadata_compressed_size > 255)
-            {
-                return error_corruption("corrupt archive '{}': impossible metadata compression ratio", pack_file_path);
-            }
+            return metadata_status;
         }
         if (!IsValidCompressionType(header.file_data_compressed_type) ||
             !IsValidCompressionType(header.metadata_compressed_type))
         {
             return error_corruption("corrupt archive '{}': invalid compression type", pack_file_path);
         }
-        if (header.metadata_compressed_type == static_cast<uint64_t>(CompressionType::kNone) &&
-            header.metadata_compressed_size != header.metadata_original_size)
+        if (auto metadata_status = ValidateMetadataStorageEncoding(header, pack_file_path); !metadata_status)
         {
-            return error_corruption("corrupt archive '{}': uncompressed metadata size mismatch", pack_file_path);
+            return metadata_status;
         }
         const uint64_t expected_metadata_size = file_size - header.metadata_offset - sizeof(kMagicNumber);
         if (header.metadata_compressed_size != expected_metadata_size)
@@ -1976,7 +1998,7 @@ namespace ctar
         }
         auto& read_file = read_file_status.value();
 
-        // Both buffers are uninitialized: zero-filling the metadata would commit
+        // The stored buffer is uninitialized: zero-filling the metadata would commit
         // its full declared size to RSS before decompression has a chance to fail.
         auto stored = std::make_unique_for_overwrite<char[]>(static_cast<size_t>(metadata_compressed_size_));
         auto read_status = read_file->RandomRead(static_cast<off_t>(pack_file_header_.metadata_offset),
@@ -1985,55 +2007,88 @@ namespace ctar
         {
             return error_io("fail to read metadata from {}", pack_file_path);
         }
-        std::unique_ptr<char[]> metadata_storage;
-        uint64_t metadata_size = 0;
-        const auto metadata_type = static_cast<CompressionType>(metadata_compressed_type_);
-        if (metadata_type == CompressionType::kNone)
+        return RestoreMetadataFromBuffer(pack_file_header_, stored.get(), metadata_compressed_size_,
+                                         max_decompressed_file_size, pack_file_path);
+    }
+
+    Status BlockStore::RestoreMetadataFromBuffer(const PackFileHeader& header, const char* stored_metadata,
+                                                 const uint64_t stored_metadata_size,
+                                                 const uint64_t max_decompressed_file_size,
+                                                 const std::string_view archive_label)
+    {
+        if (stored_metadata == nullptr && stored_metadata_size != 0)
         {
-            metadata_storage = std::move(stored);
-            metadata_size = metadata_compressed_size_;
+            return error_corruption("corrupt archive '{}': missing stored metadata bytes", archive_label);
         }
-        else
+        if (auto metadata_status = ValidateMetadataStorageSizes(header, max_metadata_size_, archive_label);
+            !metadata_status)
         {
-            metadata_storage = std::make_unique_for_overwrite<char[]>(static_cast<size_t>(metadata_original_size_));
-            const uint64_t decompressed_size = compress::Decompress(metadata_type, stored.get(), metadata_storage.get(),
-                                                                    metadata_compressed_size_, metadata_original_size_);
-            if (decompressed_size != metadata_original_size_)
-            {
-                return error_corruption("corrupt archive '{}': failed to decompress metadata", pack_file_path);
-            }
-            metadata_size = metadata_original_size_;
+            return metadata_status;
         }
-        const uint64_t checksum = XXH64(metadata_storage.get(), metadata_size, kHashSeed);
-        if (checksum != metadata_checksum_)
+        if (!IsValidCompressionType(header.metadata_compressed_type))
         {
-            return error_corruption("corrupt archive '{}': metadata checksum mismatch", pack_file_path);
+            return error_corruption("corrupt archive '{}': invalid compression type", archive_label);
+        }
+        if (auto metadata_status = ValidateMetadataStorageEncoding(header, archive_label); !metadata_status)
+        {
+            return metadata_status;
+        }
+        if (stored_metadata_size != header.metadata_compressed_size)
+        {
+            return error_corruption("corrupt archive '{}': stored metadata size {} does not match the header size {}",
+                                    archive_label, stored_metadata_size, header.metadata_compressed_size);
         }
 
-        const char* meta_ptr = metadata_storage.get();
-        const char* const meta_end = meta_ptr + static_cast<size_t>(metadata_size);
-        Status parse_status = pack_file_handle_.DeserializePackFileMeta(meta_ptr, meta_end);
+        std::unique_ptr<char[]> decompressed_metadata;
+        const char* metadata_bytes = stored_metadata;
+        uint64_t metadata_size = header.metadata_compressed_size;
+        const auto metadata_type = static_cast<CompressionType>(header.metadata_compressed_type);
+        if (metadata_type != CompressionType::kNone)
+        {
+            // Zero-filling the metadata would commit its full declared size to RSS
+            // before decompression has a chance to fail.
+            decompressed_metadata =
+                std::make_unique_for_overwrite<char[]>(static_cast<size_t>(header.metadata_original_size));
+            const uint64_t decompressed_size =
+                compress::Decompress(metadata_type, stored_metadata, decompressed_metadata.get(),
+                                     header.metadata_compressed_size, header.metadata_original_size);
+            if (decompressed_size != header.metadata_original_size)
+            {
+                return error_corruption("corrupt archive '{}': failed to decompress metadata", archive_label);
+            }
+            metadata_bytes = decompressed_metadata.get();
+            metadata_size = header.metadata_original_size;
+        }
+        const uint64_t checksum = XXH64(metadata_bytes, static_cast<size_t>(metadata_size), kHashSeed);
+        if (checksum != header.metadata_checksum)
+        {
+            return error_corruption("corrupt archive '{}': metadata checksum mismatch", archive_label);
+        }
+
+        const char* metadata_ptr = metadata_bytes;
+        const char* const metadata_end = metadata_ptr + static_cast<size_t>(metadata_size);
+        Status parse_status = pack_file_handle_.DeserializePackFileMeta(metadata_ptr, metadata_end);
         if (!parse_status)
         {
             return parse_status;
         }
         if (auto graph_status = pack_file_handle_.ValidateDirectoryGraph(); !graph_status)
         {
-            return error_corruption("corrupt archive '{}': {}", pack_file_path, graph_status.error().message());
+            return error_corruption("corrupt archive '{}': {}", archive_label, graph_status.error().message());
         }
-        if (static_cast<size_t>(meta_end - meta_ptr) < sizeof(uint64_t))
+        if (static_cast<size_t>(metadata_end - metadata_ptr) < sizeof(uint64_t))
         {
-            return error_corruption("corrupt archive '{}': missing data block count", pack_file_path);
+            return error_corruption("corrupt archive '{}': missing data block count", archive_label);
         }
-        const auto data_block_count = DecodeFixed64(meta_ptr);
-        meta_ptr += sizeof(uint64_t);
+        const auto data_block_count = DecodeFixed64(metadata_ptr);
+        metadata_ptr += sizeof(uint64_t);
         // A block must contain at least one file (ValidateDataBlockMeta rejects empty
         // blocks), and the smallest one serializes to 137 bytes: six fixed u64, six
         // vector counts, one id/size/offset/hash each, and one compression type byte.
         constexpr uint64_t kMinDataBlockMetaSize = 17 * sizeof(uint64_t) + sizeof(uint8_t);
-        if (data_block_count > static_cast<uint64_t>(meta_end - meta_ptr) / kMinDataBlockMetaSize)
+        if (data_block_count > static_cast<uint64_t>(metadata_end - metadata_ptr) / kMinDataBlockMetaSize)
         {
-            return error_corruption("corrupt archive '{}': data block count {} is impossible", pack_file_path,
+            return error_corruption("corrupt archive '{}': data block count {} is impossible", archive_label,
                                     data_block_count);
         }
         // The metadata index is deserialized before the block list, so a corrupt block
@@ -2067,28 +2122,28 @@ namespace ctar
         const auto& file_records = pack_file_handle_.GetFileEntryRecords();
         std::vector<std::pair<entry_id_t, std::string_view>> file_names;
         file_names.reserve(file_records.size());
-        for (uint64_t i = 0; i < data_block_count; ++i)
+        for (uint64_t block_index = 0; block_index < data_block_count; ++block_index)
         {
             data_block_metas_.emplace_back();
             auto& block_meta = data_block_metas_.back();
-            Status block_status = block_meta.Deserialize(meta_ptr, meta_end);
+            Status block_status = block_meta.Deserialize(metadata_ptr, metadata_end);
             if (!block_status)
             {
                 return block_status;
             }
-            if (block_meta.block_size > block_region_size_ ||
-                block_meta.block_file_offset > block_region_size_ - block_meta.block_size)
+            if (block_meta.block_size > header.file_data_compressed_size ||
+                block_meta.block_file_offset > header.file_data_compressed_size - block_meta.block_size)
             {
                 return error_corruption("corrupt archive '{}': data block {} lies outside the block region",
-                                        pack_file_path, block_meta.block_id);
+                                        archive_label, block_meta.block_id);
             }
             if (auto valid = ValidateDataBlockMeta(block_meta, entry_path, max_decompressed_file_size); !valid)
             {
-                return error_corruption("corrupt archive '{}': {}", pack_file_path, valid.error().message());
+                return error_corruption("corrupt archive '{}': {}", archive_label, valid.error().message());
             }
             if (!block_ids.insert(block_meta.block_id).second)
             {
-                return error_corruption("corrupt archive '{}': duplicate data block id {}", pack_file_path,
+                return error_corruption("corrupt archive '{}': duplicate data block id {}", archive_label,
                                         block_meta.block_id);
             }
             block_ranges.emplace_back(block_meta.block_file_offset,
@@ -2103,12 +2158,11 @@ namespace ctar
             }
         }
         std::ranges::sort(block_ranges);
-        for (size_t i = 1; i < block_ranges.size(); ++i)
+        for (size_t range_index = 1; range_index < block_ranges.size(); ++range_index)
         {
-            if (block_ranges[i].first < block_ranges[i - 1].second)
+            if (block_ranges[range_index].first < block_ranges[range_index - 1].second)
             {
-                return error_corruption("corrupt archive '{}': data blocks overlap in the block region",
-                                        pack_file_path);
+                return error_corruption("corrupt archive '{}': data blocks overlap in the block region", archive_label);
             }
         }
         // The entry index is what ls/dump display and what UnPackTask resolves the name
@@ -2116,30 +2170,31 @@ namespace ctar
         uint64_t referenced_files = 0;
         for (const auto& block_meta : data_block_metas_)
         {
-            for (size_t f = 0; f < block_meta.file_ids.size(); ++f)
+            for (size_t file_index = 0; file_index < block_meta.file_ids.size(); ++file_index)
             {
-                const entry_id_t file_id = block_meta.file_ids[f];
+                const entry_id_t file_id = block_meta.file_ids[file_index];
                 const auto record = file_records.find(file_id);
                 if (record == file_records.end())
                 {
                     return error_corruption("corrupt archive '{}': data block {} references unknown file id {}",
-                                            pack_file_path, block_meta.block_id, file_id);
+                                            archive_label, block_meta.block_id, file_id);
                 }
                 const EntryMeta& entry = record->second.entry_meta;
                 const uint64_t absolute_offset =
-                    file_data_offset_ + block_meta.block_file_offset + block_meta.file_offsets[f];
-                if (entry.block_id != block_meta.block_id || entry.file_orig_size != block_meta.file_orig_sizes[f] ||
-                    entry.file_compressed_size != block_meta.file_compressed_sizes[f] ||
+                    header.file_data_offset + block_meta.block_file_offset + block_meta.file_offsets[file_index];
+                if (entry.block_id != block_meta.block_id ||
+                    entry.file_orig_size != block_meta.file_orig_sizes[file_index] ||
+                    entry.file_compressed_size != block_meta.file_compressed_sizes[file_index] ||
                     entry.file_offset != absolute_offset)
                 {
                     return error_corruption(
                         "corrupt archive '{}': file '{}' in data block {} disagrees with the entry index",
-                        pack_file_path, entry_path(block_meta.dir_id, file_id), block_meta.block_id);
+                        archive_label, entry_path(block_meta.dir_id, file_id), block_meta.block_id);
                 }
                 const auto file_name = pack_file_handle_.GetFileNameByFileId(file_id);
                 if (!file_name)
                 {
-                    return error_corruption("corrupt archive '{}': file id {} has no entry name", pack_file_path,
+                    return error_corruption("corrupt archive '{}': file id {} has no entry name", archive_label,
                                             file_id);
                 }
                 file_names.emplace_back(block_meta.dir_id, file_name.value());
@@ -2149,7 +2204,7 @@ namespace ctar
         if (referenced_files != static_cast<uint64_t>(file_records.size()))
         {
             return error_corruption("corrupt archive '{}': entry index has {} files but blocks reference {}",
-                                    pack_file_path, file_records.size(), referenced_files);
+                                    archive_label, file_records.size(), referenced_files);
         }
         // The output path is the stored directory path plus the file name. A crafted
         // archive must not be able to make two entries resolve to the same path.
@@ -2160,37 +2215,38 @@ namespace ctar
             const auto dir_path = pack_file_handle_.GetDirPathByDirId(dir_entry.first);
             if (!dir_path)
             {
-                return error_corruption("corrupt archive '{}': directory {} has no entry name", pack_file_path,
+                return error_corruption("corrupt archive '{}': directory {} has no entry name", archive_label,
                                         dir_entry.first);
             }
             dir_paths.push_back(fs::path(std::string(dir_path.value())).relative_path().lexically_normal());
         }
         std::ranges::sort(dir_paths);
-        for (size_t i = 1; i < dir_paths.size(); ++i)
+        for (size_t dir_index = 1; dir_index < dir_paths.size(); ++dir_index)
         {
-            if (dir_paths[i] == dir_paths[i - 1])
+            if (dir_paths[dir_index] == dir_paths[dir_index - 1])
             {
-                return error_corruption("corrupt archive '{}': duplicate directory path '{}'", pack_file_path,
-                                        dir_paths[i].string());
+                return error_corruption("corrupt archive '{}': duplicate directory path '{}'", archive_label,
+                                        dir_paths[dir_index].string());
             }
         }
         std::ranges::sort(file_names);
-        for (size_t i = 1; i < file_names.size(); ++i)
+        for (size_t file_name_index = 1; file_name_index < file_names.size(); ++file_name_index)
         {
-            if (file_names[i].first == file_names[i - 1].first && file_names[i].second == file_names[i - 1].second)
+            if (file_names[file_name_index].first == file_names[file_name_index - 1].first &&
+                file_names[file_name_index].second == file_names[file_name_index - 1].second)
             {
                 return error_corruption("corrupt archive '{}': directory {} contains duplicate file name '{}'",
-                                        pack_file_path, file_names[i].first, file_names[i].second);
+                                        archive_label, file_names[file_name_index].first,
+                                        file_names[file_name_index].second);
             }
         }
         const auto stats = pack_file_handle_.GetFileStats();
-        if (stats.file_count != pack_file_header_.file_count ||
-            stats.file_data_original_size != pack_file_header_.file_data_original_size ||
-            stats.file_data_compressed_size != pack_file_header_.file_data_compressed_size ||
-            stats.block_padding_size != 0 || data_block_metas_.size() != pack_file_header_.block_count ||
-            pack_file_handle_.GetDirectoryCount() != pack_file_header_.directory_count)
+        if (stats.file_count != header.file_count || stats.file_data_original_size != header.file_data_original_size ||
+            stats.file_data_compressed_size != header.file_data_compressed_size || stats.block_padding_size != 0 ||
+            data_block_metas_.size() != header.block_count ||
+            pack_file_handle_.GetDirectoryCount() != header.directory_count)
         {
-            return error_corruption("corrupt archive '{}': header summary does not match the metadata", pack_file_path);
+            return error_corruption("corrupt archive '{}': header summary does not match the metadata", archive_label);
         }
         return {};
     }

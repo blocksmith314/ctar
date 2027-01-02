@@ -322,6 +322,17 @@ namespace ctar
         Status RestoreBlocksFromPack(const std::string& pack_file_path,
                                      uint64_t max_decompressed_file_size = kDefaultMaxDecompressedFileSize);
 
+        /// @brief Restore metadata and block descriptors from stored metadata bytes.
+        /// @param header archive header describing the stored metadata and block region
+        /// @param stored_metadata stored metadata bytes as found in the archive
+        /// @param stored_metadata_size size of @p stored_metadata
+        /// @param max_decompressed_file_size per-file decompression budget; 0 means unlimited
+        /// @param archive_label archive name used in diagnostics
+        /// @return Status OK when the metadata is valid
+        Status RestoreMetadataFromBuffer(const PackFileHeader& header, const char* stored_metadata,
+                                         uint64_t stored_metadata_size, uint64_t max_decompressed_file_size,
+                                         std::string_view archive_label);
+
 
         /// Submit pack or unpack tasks to the thread pool.
         /// For pack operations, a dedicated writer thread will persist packed data to the output file.

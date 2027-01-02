@@ -603,6 +603,39 @@ namespace ctar
         fixture.Cleanup();
     }
 
+    TEST(MetadataRestoreBuffer, RestoresValidMetadataAndRejectsMismatchedSize)
+    {
+        MalformedArchiveFixture fixture;
+        fixture.Create();
+        const std::string archive_bytes = fixture.Bytes();
+        PackFileHeader header;
+        ASSERT_TRUE(header.Deserialize(archive_bytes.data(), archive_bytes.data() + archive_bytes.size()));
+        ASSERT_EQ(header.metadata_offset + header.metadata_compressed_size + sizeof(kMagicNumber),
+                  archive_bytes.size());
+        const char* stored_metadata = archive_bytes.data() + header.metadata_offset;
+        const uint64_t stored_metadata_size = header.metadata_compressed_size;
+
+        {
+            BlockStore reader;
+            reader.SetMaxMetadataSize(1ULL << 20);
+            const Status status = reader.RestoreMetadataFromBuffer(header, stored_metadata, stored_metadata_size,
+                                                                   kDefaultMaxDecompressedFileSize, "test");
+            ASSERT_TRUE(status) << status.error().message();
+            EXPECT_EQ(reader.GetFileStats().file_count, 2U);
+        }
+        {
+            BlockStore reader;
+            reader.SetMaxMetadataSize(1ULL << 20);
+            const Status status = reader.RestoreMetadataFromBuffer(header, stored_metadata, stored_metadata_size - 1,
+                                                                   kDefaultMaxDecompressedFileSize, "test");
+            ASSERT_FALSE(status);
+            EXPECT_EQ(status.error().type(), ErrorType::kCorruption);
+            EXPECT_NE(status.error().message().find("stored metadata size"), std::string::npos)
+                << status.error().message();
+        }
+        fixture.Cleanup();
+    }
+
     TEST(MalformedArchive, SurvivesRandomMetadataMutations)
     {
         MalformedArchiveFixture fixture;
