@@ -555,35 +555,52 @@ namespace ctar
         fixture.Cleanup();
     }
 
-    TEST(MalformedArchive, LegacyHeaderRejectsInvalidTrailingMagic)
+    TEST(MalformedArchive, RejectsUnsupportedArchiveFormat)
     {
-        const fs::path archive{"legacy_trailing_magic_test.ctar"};
-        const auto make_legacy_header = [](const uint32_t trailing_magic) -> std::string
+        const fs::path archive{"unsupported_format_test.ctar"};
+        const auto make_versioned_archive = [](const Version version) -> std::string
         {
             std::string bytes;
             PutFixed32(&bytes, kMagicNumber);
-            PutFixed32(&bytes, Version{1, 0, 0}.Encode());
+            PutFixed32(&bytes, version.Encode());
             PutFixed64(&bytes, 0);
-            PutFixed32(&bytes, trailing_magic);
+            PutFixed32(&bytes, kMagicNumber);
             return bytes;
         };
 
-        WriteWholeFile(archive.string(), make_legacy_header(kMagicNumber));
+        for (const Version unsupported : {Version{1, 0, 0}, Version{0, 9, 0}})
         {
-            BlockStore store;
-            const Status status = store.ReadPackHeaderOnly(archive.string());
-            ASSERT_TRUE(status) << status.error().message();
-        }
-
-        WriteWholeFile(archive.string(), make_legacy_header(kMagicNumber ^ 0xFFFFFFFFU));
-        {
+            WriteWholeFile(archive.string(), make_versioned_archive(unsupported));
             BlockStore store;
             const Status status = store.ReadPackHeaderOnly(archive.string());
             ASSERT_FALSE(status);
-            EXPECT_EQ(status.error().type(), ErrorType::kCorruption);
-            EXPECT_NE(status.error().message().find("trailing magic"), std::string::npos) << status.error().message();
+            EXPECT_EQ(status.error().type(), ErrorType::kNotSupported);
+            EXPECT_NE(status.error().message().find(unsupported.to_string()), std::string::npos)
+                << status.error().message();
+            EXPECT_NE(status.error().message().find("no longer supported"), std::string::npos)
+                << status.error().message();
         }
+
+        WriteWholeFile(archive.string(), make_versioned_archive(Version{1, 0, 0}));
+        auto reader = ArchiveReader::Open(archive.string());
+        ASSERT_FALSE(reader);
+        EXPECT_EQ(reader.error().code, ErrorCode::kUnsupported);
+        EXPECT_NE(reader.error().message.find("no longer supported"), std::string::npos) << reader.error().message;
         fs::remove(archive);
+    }
+
+    TEST(MalformedArchive, AcceptsPatchVersion)
+    {
+        MalformedArchiveFixture fixture;
+        fixture.Create();
+        std::string bytes = fixture.Bytes();
+        constexpr size_t kVersionOffset = 4;
+        const uint32_t patch_format = Version{kFileFormatVersion.major, kFileFormatVersion.minor, 1}.Encode();
+        std::memcpy(bytes.data() + kVersionOffset, &patch_format, sizeof(patch_format));
+
+        const Status status = fixture.Unpack(bytes);
+        ASSERT_TRUE(status) << status.error().message();
+        fixture.Cleanup();
     }
 
     TEST(MalformedArchive, SurvivesRandomMetadataMutations)

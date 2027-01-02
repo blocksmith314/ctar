@@ -159,7 +159,7 @@ elapsed time: 10 ms, compression size percent: 30.16%, Throughput: 61.5K/s
 - `file count` 打包的文件总数
 - `original bytes` 目录下原始文件的字节总数
 - `pack file bytes` 生成归档文件的实际大小
-- `compressed payload bytes` 压缩后的文件 payload 总大小；不包含元数据区、块间 padding 和尾部 magic
+- `compressed payload bytes` 压缩后的文件 payload 总大小；不包含元数据区和尾部 magic
 - `elapsed time` 总耗时，单位总是毫秒
 - `compression size percent` 压缩率，计算公式 `compressed payload bytes`/`original bytes`
 - `Throughput` 吞吐，计算公式 `original bytes`/`elapsed time`
@@ -170,8 +170,7 @@ elapsed time: 10 ms, compression size percent: 30.16%, Throughput: 61.5K/s
 pack file bytes = header + file data + metadata (compressed) + 4
 ```
 
-metadata 只有达到 1 MiB 才会压缩；低于阈值时 compressed 和 original 两个值相等。`stat` 对 1.0.0 旧归档
-会回退到旧布局。
+metadata 只有达到 1 MiB 才会压缩；低于阈值时 compressed 和 original 两个值相等。
 
 ### 解包
 
@@ -184,7 +183,6 @@ elapsed time: 1 ms, compression size percent: 30.16%, Throughput: 615.2K/s
 
 - 利用多线程进行解包，会将打包的整个目录解压到 `output_dir` 中
 - 字段含义与 `pack` 相同；`pack file bytes` 是输入归档文件的大小
-- 旧归档如果存在块间 padding，第二行会额外显示 `padding bytes`
 
 ### 归档统计
 
@@ -207,7 +205,6 @@ layout (bytes):
 - `file data` 是压缩后的文件 payload 总大小
 - `metadata (compressed)` 是存储的 metadata 大小；`metadata (original)` 是压缩前大小
 - metadata 只有达到 1 MiB 才压缩，所以小归档两个值相等
-- 1.0.0 旧归档会回退到旧布局（`header`、`metadata`、`compressed data`、`tail magic`）
 
 ### 查看目录树
 

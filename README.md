@@ -174,8 +174,8 @@ elapsed time: 10 ms, compression size percent: 30.16%, Throughput: 61.5K/s
 - `file count`: the total number of files packed
 - `original bytes`: the total number of bytes of the original files in the directory
 - `pack file bytes`: the actual size of the generated archive file
-- `compressed payload bytes`: the total size of the compressed file payloads; excludes the metadata region,
-  block padding and the trailing magic
+- `compressed payload bytes`: the total size of the compressed file payloads; excludes the metadata region
+  and the trailing magic
 - `elapsed time`: total elapsed time; the unit is always milliseconds
 - `compression size percent`: compression ratio, computed as `compressed payload bytes` / `original bytes`
 - `Throughput`: throughput, computed as `original bytes` / `elapsed time`
@@ -187,7 +187,7 @@ pack file bytes = header + file data + metadata (compressed) + 4
 ```
 
 Metadata is compressed only when it reaches 1 MiB; below that, the compressed and original metadata sizes are
-equal. `stat` still reports the 1.0.0 layout for older archives.
+equal.
 
 ### Unpacking
 
@@ -200,7 +200,6 @@ elapsed time: 1 ms, compression size percent: 30.16%, Throughput: 615.2K/s
 
 - Unpacks using multiple threads, restoring the entire packed directory into `output_dir`
 - The fields have the same meaning as for `pack`; `pack file bytes` is the size of the input archive
-- Older archives with per-block padding also show `padding bytes` in the second line
 
 ### Archive statistics
 
@@ -223,7 +222,6 @@ layout (bytes):
 - `file data` is the compressed file payload total
 - `metadata (compressed)` is the stored metadata size; `metadata (original)` is its size before compression
 - metadata is compressed only when it reaches 1 MiB, so small archives show equal values
-- 1.0.0 archives fall back to the old layout (`header`, `metadata`, `compressed data`, `tail magic`)
 
 ### Viewing the directory tree
 

@@ -94,29 +94,20 @@ namespace ctar
 
         std::vector<DataBlockMeta> data_block_metas_;
 
-        // 1.0.0 layout only: size of the front metadata region (header + metadata).
-        // In 1.1.0 the metadata lives at the end and this stays 0.
-        uint64_t meta_region_size_ = 0;
-
-        // Start of the file-data (block) region: 4096 in 1.1.0, meta_region_size_ in
-        // the 1.0.0 layout.
+        // Start of the file-data (block) region: 4096 in format 1.1.0.
         uint64_t file_data_offset_ = 0;
 
-        // Size of the file-data region: the sum of every block payload (plus block
-        // padding in the 1.0.0 layout). Filled in by the writer thread.
+        // Size of the file-data region: the sum of every block payload. Filled in by
+        // the writer thread.
         uint64_t block_region_size_ = 0;
 
-        // Size of the stored metadata blob (compressed in 1.1.0 when above threshold).
+        // Size of the stored metadata blob (compressed when above threshold).
         uint64_t metadata_original_size_ = 0;
         uint64_t metadata_compressed_size_ = 0;
         uint64_t metadata_compressed_type_ = 0;
         uint64_t metadata_checksum_ = 0;
 
-        // 1.0.0 layout only: size of the metadata region after the header.
-        uint64_t legacy_file_meta_size_ = 0;
-
         uint64_t archive_size_ = 0;
-        bool legacy_layout_ = false;
 
         // Upper bound on block_region_size_, accumulated in BuildBlocksFromFileStats
         // from the *uncompressed* block sizes. Used to extend the file up front so
@@ -402,23 +393,9 @@ namespace ctar
             return file_data_offset_ + block_region_size_ + metadata_compressed_size_ + sizeof(kMagicNumber);
         }
 
-        /// @brief Serialized size of the archive header (4096 in 1.1.0, 16 in 1.0.0).
-        [[nodiscard]] uint64_t GetHeaderSize() const noexcept
-        {
-            return legacy_layout_ ? LegacyPackFileHeader::kSerializedSize : PackFileHeader::kSerializedSize;
-        }
-
-        /// @brief Size of the stored metadata region.
-        [[nodiscard]] uint64_t GetFileMetaSize() const noexcept
-        {
-            return legacy_layout_ ? legacy_file_meta_size_ : metadata_compressed_size_;
-        }
-
         [[nodiscard]] uint64_t GetBlockCount() const { return data_block_metas_.size(); }
 
         [[nodiscard]] size_t GetDirectoryCount() const { return pack_file_handle_.GetDirectoryCount(); }
-
-        [[nodiscard]] bool IsLegacyLayout() const noexcept { return legacy_layout_; }
 
         [[nodiscard]] const PackFileHeader& GetPackHeader() const noexcept { return pack_file_header_; }
 

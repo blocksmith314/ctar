@@ -164,25 +164,6 @@ namespace
         return {};
     }
 
-    Status LegacyPackFileHeader::Deserialize(const char*& ptr, const char* end)
-    {
-        if (!HasBytes(ptr, end, kSerializedSize))
-        {
-            return TruncatedMetadata();
-        }
-        magic_number = DecodeFixed32(ptr);
-        ptr += sizeof(uint32_t);
-        if (magic_number != kMagicNumber)
-        {
-            return error_corruption("Invalid magic number");
-        }
-        file_format_version = Version::Decode(DecodeFixed32(ptr));
-        ptr += sizeof(uint32_t);
-        file_meta_size = DecodeFixed64(ptr);
-        ptr += sizeof(uint64_t);
-        return {};
-    }
-
     size_t DataBlockMeta::SerializedSize() const
     {
         return FixedFieldTotalSize(block_id, dir_id, block_file_offset, payload_size, block_size, hash_value) +
