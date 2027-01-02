@@ -2082,15 +2082,6 @@ namespace ctar
         }
         const auto data_block_count = DecodeFixed64(metadata_ptr);
         metadata_ptr += sizeof(uint64_t);
-        // A block must contain at least one file (ValidateDataBlockMeta rejects empty
-        // blocks), and the smallest one serializes to 137 bytes: six fixed u64, six
-        // vector counts, one id/size/offset/hash each, and one compression type byte.
-        constexpr uint64_t kMinDataBlockMetaSize = 17 * sizeof(uint64_t) + sizeof(uint8_t);
-        if (data_block_count > static_cast<uint64_t>(metadata_end - metadata_ptr) / kMinDataBlockMetaSize)
-        {
-            return error_corruption("corrupt archive '{}': data block count {} is impossible", archive_label,
-                                    data_block_count);
-        }
         // The metadata index is deserialized before the block list, so a corrupt block
         // can name the offending archive path instead of an internal id.
         const auto entry_path = [this](entry_id_t dir_id, entry_id_t file_id) -> std::string
@@ -2111,7 +2102,8 @@ namespace ctar
         data_block_metas_.clear();
         // Grow with the blocks that actually parse instead of trusting the declared
         // count up front; a crafted count must not allocate the whole vector before
-        // the metadata has been read.
+        // the metadata has been read. Deserialize bounds-checks each block, so no
+        // layout-dependent minimum block size is assumed here.
         data_block_metas_.reserve(static_cast<size_t>(std::min<uint64_t>(data_block_count, 1024)));
         // Cross-block and cross-index checks. Together with the per-block range checks
         // this prevents a hostile archive from reusing the same compressed bytes, or the
